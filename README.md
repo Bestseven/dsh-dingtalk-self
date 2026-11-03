@@ -313,6 +313,30 @@ APP 端提交工单的接口，写入工单主表并推进状态。
 
 ---
 
+## 群聊：@我 才回（v0.12 起）
+
+私聊之外，还可以按群监听。群里**只有 @你 的消息**会被处理（数据源是 `dws chat message list-mentions`），
+普通聊天不会被读、也不会被回。
+
+配置（`groups`，与 `contacts` 并列）：
+
+```json
+{
+  "groupMode": "confirm",
+  "groups": [
+    { "name": "项目组", "chatId": "<openConversationId>", "workspaceId": "<DSH 工作区 id>", "autoReply": false }
+  ]
+}
+```
+
+- `chatId` 用 `dws chat search --query "群名"` 查。
+- `groupMode` 独立于私聊的 `mode`，默认 `confirm`：生成的回复只进「待确认草稿」，你点发送才进群。
+- 群要真正自动发，需要 `groupMode=auto` **且** 该群 `autoReply=true`（双层保险）。
+- 回复会 @ 提问人（正文里带 `<@openDingTalkId>` 占位符），并沿用同一套出站护栏与限流。
+- 每个群一个 DSH 会话，上下文连续；与私聊互不干扰。
+
+> 注意：群消息全员可见，建议先用 `confirm` 跑一段时间再考虑 `auto`。
+
 ## 三种模式
 
 | mode | `autoReply` | 行为 |
