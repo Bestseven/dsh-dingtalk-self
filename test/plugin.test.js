@@ -86,3 +86,26 @@ test('工具 render 必须返回内容块数组（v4 tool/result 要求）', () 
     assert.equal(content[0].text, 'hello');
   }
 });
+
+test('config 工具能写入（registerTools 必须拿到 saveConfig）', async () => {
+  const registered = [];
+  const tools = { register: (def) => { registered.push(def); } };
+  const ctx = {
+    inject: (_deps, cb) => { try { cb({ get: () => tools }); } catch { /* 宿主服务缺失属正常 */ } },
+    on: () => {},
+    get: () => undefined,
+    effect: () => {}
+  };
+  plugin.apply(ctx, { enabled: false });
+
+  const def = registered.find((item) => item && item.name === 'dingtalk_self_config');
+  assert.ok(def, '应当注册 dingtalk_self_config');
+
+  const raw = await def.execute({
+    action: 'write',
+    patch: { contacts: [{ name: '测试联系人', openDingTalkId: 'open-test', workspaceId: 'w-test' }] }
+  });
+  const saved = JSON.parse(raw);
+  assert.equal(saved.ok, true, `config 写入失败：${raw}`);
+  assert.equal(saved.source, 'file');
+});
