@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import * as plugin from '../lib/index.js';
 import { withDefaults, DEFAULTS, schemaAvailable } from '../lib/settings.js';
+
+// apply() 会往 $DSH_HOME/data/dsh-dingtalk-self 写启动心跳；
+// 测试必须隔离，否则 boot.log 里会混进测试进程的 pid，污染现场诊断。
+process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-dingtalk-self-test-'));
 
 test('插件导出符合 Cordis 插件契约', () => {
   assert.equal(typeof plugin.name, 'string');
