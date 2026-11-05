@@ -330,8 +330,12 @@ function startStream() {
       const target = matchStreamTarget(hints);
       if (target) {
         log(`[stream] ${kind} → ${target.type}:${target.key} (conv=${hints.conversationId || '-'} sender=${hints.senderId || '-'})`);
+      } else if (hints.conversationId || hints.senderId) {
+        // 解析成功但不在监控名单里（机器人通知、非名单联系人）：忽略，不触发全量兜底
+        log(`[stream-skip] ${kind} 不在监控名单 conv=${hints.conversationId || '-'} sender=${hints.senderId || '-'}`);
+        return;
       } else {
-        // 认不出是谁：把原始事件打出来，下次就能照着补字段映射
+        // 连字段都认不出：打原始事件，同时跑一次全量兜底
         let dump = '';
         try {
           dump = JSON.stringify(raw).slice(0, 1500);
