@@ -96,6 +96,16 @@ test('createEventStream：收到事件转成 hints 回调，ready 后 onState �
   assert.ok(states.some((s) => s.ready));
 });
 
+test('createEventStream：ready 标记出现在 stderr 上也要认（dws 实测走 stderr）', () => {
+  const { spawn, children } = fakeSpawn();
+  const stream = createEventStream({ dwsPath: 'dws', spawn, kinds: ['at-me'] });
+  stream.start();
+  children[0].stdout.emit('data', '');
+  children[0].stderr.emit('data', '[event] ready event_key=user_im_message_receive_at bus_pid=1\n');
+  children[0].stderr.emit('data', '[event] transport {"observed":true,"state":"connected"}\n');
+  assert.equal(stream.state().ready, true);
+});
+
 test('createEventStream：进程退出会在退避后重启', async () => {
   const { spawn, children } = fakeSpawn();
   const stream = createEventStream({
