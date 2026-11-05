@@ -40,7 +40,7 @@
     "@deepseek-ai/schemastery": "^3.18.1"
   },
   "scripts": {
-    "test": "node --test test/core.test.js test/plugin.test.js test/plugin-http.test.js test/rpc.test.js test/headless.test.js test/credentials.test.js test/format.test.js test/attachments.test.js test/render.test.js test/simulate.test.js"
+    "test": "node --test test/core.test.js test/health.test.js test/groups.test.js test/plugin.test.js test/plugin-http.test.js test/rpc.test.js test/headless.test.js test/credentials.test.js test/format.test.js test/attachments.test.js test/render.test.js test/simulate.test.js"
   },
   "license": "MIT",
   "keywords": [
