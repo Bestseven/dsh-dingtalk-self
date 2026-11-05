@@ -30,6 +30,35 @@ test('extractHints：data 里再包一层 JSON 字符串', () => {
   assert.equal(h.text, '出票失败了吗');
 });
 
+test('extractHints：dws --flatten 的真实字段名（conversation_id / sender_open_dingtalk_id / content）', () => {
+  const h = extractHints({
+    conversation_id: 'cidREAL==',
+    message_id: 'msgREAL==',
+    content: '这个需求今天能提测吗',
+    sender: '李星月',
+    sender_open_dingtalk_id: 'DXMSGCwfAd7CjFyL96dz0B13E8NGiS14VW',
+    create_time: '2026-11-05 15:20:00'
+  });
+  assert.equal(h.conversationId, 'cidREAL==');
+  assert.equal(h.messageId, 'msgREAL==');
+  assert.equal(h.senderId, 'DXMSGCwfAd7CjFyL96dz0B13E8NGiS14VW');
+  assert.equal(h.text, '这个需求今天能提测吗');
+});
+
+test('extractHints：transport 信封 {data:"{json}"} 也能拆开', () => {
+  const h = extractHints({
+    event_type: 'user_im_message_receive_o2o_all',
+    data: JSON.stringify({
+      conversation_id: 'cidX',
+      content: '在吗',
+      sender_open_dingtalk_id: 'DXMSGX'
+    })
+  });
+  assert.equal(h.conversationId, 'cidX');
+  assert.equal(h.senderId, 'DXMSGX');
+  assert.equal(h.text, '在吗');
+});
+
 test('extractHints：认不出来的结构返回空，不抛错', () => {
   assert.deepEqual(extractHints({ foo: 'bar' }), { conversationId: '', senderId: '', text: '', messageId: '' });
   assert.deepEqual(extractHints(null), { conversationId: '', senderId: '', text: '', messageId: '' });

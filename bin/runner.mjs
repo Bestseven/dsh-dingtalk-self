@@ -326,7 +326,22 @@ function startStream() {
       streamState = state;
       writeHeartbeat({ stream: streamState });
     },
-    onEvent: ({ hints }) => scheduleStreamRun(matchStreamTarget(hints))
+    onEvent: ({ kind, hints, raw }) => {
+      const target = matchStreamTarget(hints);
+      if (target) {
+        log(`[stream] ${kind} → ${target.type}:${target.key} (conv=${hints.conversationId || '-'} sender=${hints.senderId || '-'})`);
+      } else {
+        // 认不出是谁：把原始事件打出来，下次就能照着补字段映射
+        let dump = '';
+        try {
+          dump = JSON.stringify(raw).slice(0, 1500);
+        } catch {
+          dump = String(raw).slice(0, 1500);
+        }
+        log(`[stream-raw] ${kind} 未匹配到会话 conv=${hints.conversationId || '-'} sender=${hints.senderId || '-'} raw=${dump}`);
+      }
+      scheduleStreamRun(target);
+    }
   });
   stream.start();
   log('订阅已启动');
