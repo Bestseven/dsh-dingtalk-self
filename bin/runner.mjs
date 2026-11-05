@@ -105,6 +105,7 @@ let streamState = { ready: false, degraded: false, sources: [] };
 const streamTimers = new Map();
 let stream = null;
 let lastStreamFullAt = 0;
+const deepKeys = new Set();
 
 function cfgNow() {
   return loadConfig();
@@ -149,10 +150,11 @@ function buildAdapters(cfg, runtime) {
     },
     async generate({ contact, messages, sessionId }) {
       const agent = agentFor(contact, cfg, runtime);
-      const first = await agent.generate({ contact, messages, sessionId });
+      const deep = deepKeys.has(contactKey(contact));
+      const first = await agent.generate({ contact, messages, sessionId, deep, maxLookups: deep ? 20 : 8 });
       const text = String(first?.error || '');
       if (!first.ok && sessionId && /was recorded in|session .*not .*same/i.test(text)) {
-        return agent.generate({ contact, messages, sessionId: '' });
+        return agent.generate({ contact, messages, sessionId: '', deep, maxLookups: deep ? 20 : 8 });
       }
       return first;
     },
@@ -234,6 +236,25 @@ async function runOneCycle(reason = 'auto', only = null) {
         errors: [...summary.errors, ...groupSummary.errors],
         skippedReason: summary.skippedReason || groupSummary.skippedReason
       };
+    }
+
+    // 模型说"查不到、需要深挖"：不产出草稿，转成待你授权的项
+    for (const [key, entry] of Object.entries(state.confirm || {})) {
+      const matches = String(entry?.reply || '').match(/\[\[ESCALATE:\s*([^\]]*)\]\]/);
+      if (!matches) continue;
+      const reason = matches[1].trim() || '需要更多资料';
+      state.escalations = state.escalations || {};
+      state.escalations[key] = {
+        key,
+        contact: entry.contact,
+        reason,
+        messages: entry.messages || [],
+        createdAt: new Date().toISOString()
+      };
+      delete state.confirm[key];
+      state.stats.drafts = Math.max(0, Number(state.stats.drafts || 0) - 1);
+      store.audit(state, { contact: entry.contact, action: 'escalate', reason });
+      log(`[escalate] ${entry.contact}：${reason}`);
     }
 
     const { health, alert } = advanceHealth(state.health || emptyHealth(), {
@@ -429,6 +450,40 @@ function startHttp() {
         return sendJson(res, 200, result.ok ? { ok: true, edited: Boolean(text) } : { ok: false, error: result.error });
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: err.message });
+      }
+    }
+    if (req.method === 'POST' && url === '/escalate') {
+      const body = await readBody(req);
+      const contactName = String(body.contact || '');
+      const cfg = cfgNow();
+      const state = store.load();
+      const target =
+        (cfg.contacts || []).find((c) => c.name === contactName) ||
+        groupTargets(cfg).find((g) => g.name === contactName || g.groupName === contactName);
+      if (!target) return sendJson(res, 404, { ok: false, error: `没找到联系人/群：${contactName}` });
+      const key = contactKey(target);
+      const esc = (state.escalations || {})[key];
+      if (!esc) return sendJson(res, 400, { ok: false, error: '没有待授权的深挖项' });
+
+      // 把原消息放回 pending，复用整套生成/护栏/确认流程，只是这次给足预算
+      state.pending = state.pending || {};
+      state.pending[key] = (esc.messages || []).map((m, i) => ({
+        messageId: m.messageId || `esc-${Date.now()}-${i}`,
+        text: m.text,
+        createTime: m.createTime || Date.now(),
+        senderId: m.senderId || '',
+        senderOpenId: m.senderOpenId || '',
+        senderName: m.senderName || ''
+      }));
+      delete state.escalations[key];
+      store.save(state);
+
+      deepKeys.add(key);
+      try {
+        const result = await runOneCycle('escalate', { type: target.chatId ? 'group' : 'dm', key });
+        return sendJson(res, 200, result.ok ? { ok: true, cycle: result.cycle } : { ok: false, error: result.error });
+      } finally {
+        deepKeys.delete(key);
       }
     }
     if (req.method === 'POST' && url === '/pause') {
