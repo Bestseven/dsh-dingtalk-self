@@ -575,6 +575,56 @@ test('草稿模式把附件存进待确认队列，确认发送时一并补发',
   assert.equal(h.calls.files.length, 1);
 });
 
+test('人工改稿：text 覆盖草稿正文，审计里记 edited', async () => {
+  const h = harness({
+    reply: '原始草稿正文',
+    messages: [{ messageId: 'm1', text: '在吗', senderId: 'OD1', createTime: '2026-03-01 10:00:00' }],
+    config: {
+      mode: 'confirm', mergeWindowSeconds: 0, replyMarker: '',
+      contacts: [{ name: '张三', openDingTalkId: 'OD1', workspaceId: 'ws1', autoReply: false }]
+    }
+  });
+  await h.run(BASE);
+  const state = h.store.peek();
+  const key = Object.keys(state.confirm)[0];
+  assert.equal(state.confirm[key].reply, '原始草稿正文');
+
+  const { confirmAndSend } = await import('../lib/core/pipeline.js');
+  const res = await confirmAndSend({
+    state, store: h.store, adapters: h.adapters, key,
+    contact: { name: '张三', openDingTalkId: 'OD1' },
+    text: '  改过的正文  '
+  });
+  assert.equal(res.ok, true);
+  assert.equal(h.calls.send.length, 1);
+  assert.equal(h.calls.send[0].text, '改过的正文');
+
+  const sentAudit = state.audit.filter((e) => e.action === 'sent').at(-1);
+  assert.equal(sentAudit.reply, '改过的正文');
+  assert.equal(sentAudit.edited, true);
+  assert.equal(state.confirm[key], undefined, '发完要从 confirm 队列移除');
+});
+
+test('人工改稿：不传 text 时仍发原草稿，且不标 edited', async () => {
+  const h = harness({
+    reply: '原始草稿正文',
+    messages: [{ messageId: 'm1', text: '在吗', senderId: 'OD1', createTime: '2026-03-01 10:00:00' }],
+    config: {
+      mode: 'confirm', mergeWindowSeconds: 0, replyMarker: '',
+      contacts: [{ name: '张三', openDingTalkId: 'OD1', workspaceId: 'ws1', autoReply: false }]
+    }
+  });
+  await h.run(BASE);
+  const state = h.store.peek();
+  const key = Object.keys(state.confirm)[0];
+  const { confirmAndSend } = await import('../lib/core/pipeline.js');
+  const res = await confirmAndSend({ state, store: h.store, adapters: h.adapters, key, contact: { name: '张三', openDingTalkId: 'OD1' } });
+  assert.equal(res.ok, true);
+  assert.equal(h.calls.send[0].text, '原始草稿正文');
+  const sentAudit = state.audit.filter((e) => e.action === 'sent').at(-1);
+  assert.equal(sentAudit.edited, undefined);
+});
+
 // ---------- 配图渲染 ----------
 
 test('渲染块由宿主生成 PNG 并作为附件补发，正文不含渲染块', async () => {
