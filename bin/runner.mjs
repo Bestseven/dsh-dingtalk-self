@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { createStore } from '../lib/core/state.js';
 import { runCycle } from '../lib/core/pipeline.js';
 import { createDws, resolveDwsPath } from '../lib/core/dws.js';
-import { contactKey } from '../lib/core/policy.js';
+import { contactKey, resolveStreamTarget } from '../lib/core/policy.js';
 import { createEventStream } from '../lib/core/stream.js';
 import { createHeadlessAgent } from '../lib/agents/headless.js';
 import { advanceHealth, cycleFailed, emptyHealth } from '../lib/core/health.js';
@@ -198,6 +198,36 @@ function groupTargets(cfg) {
   }));
 }
 
+const groupTitles = new Map();
+
+/** 未知群的群名：先用进程内缓存，再问一次 dws；拿不到就用会话 id 兜底。 */
+async function resolveGroupTitle(chatId) {
+  if (groupTitles.has(chatId)) return groupTitles.get(chatId);
+  try {
+    const info = await dwsFor().getConversationInfo(chatId);
+    if (info?.ok && info.title) {
+      groupTitles.set(chatId, info.title);
+      return info.title;
+    }
+  } catch { /* 拿不到名字不影响处理 */ }
+  return '';
+}
+
+/** 名单外的群：用默认工作区 + 群名，拼一个和名单群同构的目标。 */
+async function buildAdhocGroup(cfg, chatId) {
+  const id = String(chatId || '');
+  if (!id) return null;
+  const known = (cfg.groups || []).find((g) => String(g.chatId || '') === id);
+  const title = known?.name || (await resolveGroupTitle(id));
+  const workspaceId = known?.workspaceId
+    || cfg.groupDefaultWorkspaceId
+    || (cfg.groups || [])[0]?.workspaceId
+    || (cfg.contacts || [])[0]?.workspaceId
+    || '';
+  const name = title || `会话${id.slice(-8)}`;
+  return { name: `群「${name}」`, groupName: name, chatId: id, workspaceId, autoReply: false };
+}
+
 /** 跑一轮；only 用于订阅事件只跑命中的那个会话。 */
 async function runOneCycle(reason = 'auto', only = null) {
   if (running) return { ok: false, error: '上一轮还在跑' };
@@ -207,12 +237,19 @@ async function runOneCycle(reason = 'auto', only = null) {
 
   let contacts = cfg.contacts || [];
   let groups = groupTargets(cfg);
-  if (only && only.key) {
-    if (only.type === 'group') groups = groups.filter((g) => contactKey(g) === only.key);
-    else contacts = contacts.filter((c) => contactKey(c) === only.key);
-    if (contacts.length === 0 && groups.length === 0) {
-      return { ok: false, error: `没匹配到目标：${only.key}` };
-    }
+  const adhoc = only?.type === 'group-adhoc';
+  if (only?.type === 'dm') {
+    contacts = contacts.filter((c) => contactKey(c) === only.key);
+    groups = [];
+  } else if (only?.type === 'group') {
+    groups = groups.filter((g) => contactKey(g) === only.key);
+    contacts = [];
+  } else if (adhoc) {
+    contacts = [];
+    groups = [];
+  }
+  if (!adhoc && contacts.length === 0 && groups.length === 0) {
+    return { ok: false, error: `没匹配到目标：${only?.key || '（空名单）'}` };
   }
 
   running = true;
@@ -225,7 +262,25 @@ async function runOneCycle(reason = 'auto', only = null) {
     const logger = { info: log, warn, error: warn };
     const now = lastRunAt;
 
-    const summary = await runCycle({ config: { ...cfg, contacts }, state, store, adapters, now, logger });
+    if (adhoc) {
+      const target = await buildAdhocGroup(cfg, only.chatId);
+      if (!target) return { ok: false, error: `群信息拿不到：${only.chatId}` };
+      groups = [target];
+    }
+
+    // 全群扫描已经把消息抓回来了：直接喂给 pipeline，别再按 15 分钟窗口重抓一次
+    if (Array.isArray(only?.messages) && only.messages.length > 0) {
+      adapters.listMessages = async () => ({ ok: true, messages: only.messages });
+    }
+
+    const emptySummary = () => ({
+      skippedReason: null, contacts: 0, fetched: 0, fresh: 0,
+      drafts: [], confirms: [], sent: [], blocked: [], deferred: [], skipped: [], errors: []
+    });
+    // 群事件只跑群：别把整份私聊名单也拉一遍，也别让"名单为空"污染 skippedReason
+    const summary = contacts.length > 0
+      ? await runCycle({ config: { ...cfg, contacts }, state, store, adapters, now, logger })
+      : emptySummary();
     let merged = summary;
     if (groups.length > 0) {
       const groupSummary = await runCycle({
@@ -307,6 +362,8 @@ async function runOneCycle(reason = 'auto', only = null) {
     if (merged.deferred.length > 0) scheduleDeferredRun();
     else deferredRuns = 0;
     scheduleGenerateRetry(merged);
+    // 全群模式：完整一轮结束后再扫一次所有群的 @我（只有一次跨群调用）
+    if (!only && cfg.groupScope === 'all') scheduleGroupDiscovery(1_500);
     log('一轮完成：', JSON.stringify(compact));
     return { ok: true, cycle: compact };
   } catch (err) {
@@ -317,32 +374,32 @@ async function runOneCycle(reason = 'auto', only = null) {
   }
 }
 
-function matchStreamTarget(hints) {
+function matchStreamTarget(hints, kind) {
   const cfg = cfgNow();
-  const conv = String(hints?.conversationId || '');
-  const sender = String(hints?.senderId || '');
-  const group = groupTargets(cfg).find((g) => conv && String(g.chatId || '') === conv);
-  if (group) return { type: 'group', key: contactKey(group) };
-  const dm = (cfg.contacts || []).find(
-    (c) =>
-      (sender && (String(c.openDingTalkId || '') === sender || String(c.userId || '') === sender)) ||
-      (conv && (String(c.openDingTalkId || '') === conv || String(c.userId || '') === conv))
-  );
-  if (dm) return { type: 'dm', key: contactKey(dm) };
-  return null;
+  return resolveStreamTarget({
+    kind,
+    hints,
+    groups: groupTargets(cfg),
+    contacts: cfg.contacts || [],
+    groupScope: cfg.groupScope === 'all' ? 'all' : 'list'
+  });
 }
 
-function scheduleStreamRun(target) {
+function scheduleStreamRun(target, attempts = 0) {
   const cfg = cfgNow();
   const key = target?.key || '*';
   if (key === '*' && Date.now() - lastStreamFullAt < 60_000) return;
   const existing = streamTimers.get(key);
   if (existing) clearTimeout(existing);
   const delay = Math.max(0, (cfg.mergeWindowSeconds || 0) * 1000);
-  const timer = setTimeout(() => {
+  const timer = setTimeout(async () => {
     streamTimers.delete(key);
     if (key === '*') lastStreamFullAt = Date.now();
-    runOneCycle('stream', target).catch((err) => warn('订阅触发失败：', err.message));
+    const result = await runOneCycle('stream', target).catch((err) => ({ ok: false, error: err.message }));
+    // 事件撞上正在跑的一轮（比如全群补抓）：稍后补跑，别把这条事件丢了
+    if (!result.ok && /上一轮/.test(result.error || '') && attempts < 3) {
+      setTimeout(() => scheduleStreamRun(target, attempts + 1), 15_000).unref?.();
+    }
   }, delay);
   timer.unref?.();
   streamTimers.set(key, timer);
@@ -384,7 +441,7 @@ function startStream() {
       }
     },
     onEvent: ({ kind, hints, raw }) => {
-      const target = matchStreamTarget(hints);
+      const target = matchStreamTarget(hints, kind);
       if (target) {
         log(`[stream] ${kind} → ${target.type}:${target.key} (conv=${hints.conversationId || '-'} sender=${hints.senderId || '-'})`);
       } else if (hints.conversationId || hints.senderId) {
@@ -471,6 +528,77 @@ function scheduleGenerateRetry(summary) {
   }, delay);
   retryTimer.unref?.();
   warn(`[retry] 生成失败，${Math.round(delay / 1000)}s 后重试（第 ${retryAttempts} 次）`);
+}
+
+let discoveryTimer = null;
+
+/**
+ * 全群 @我 的发现窗口：从上次全群扫描继续，断档（重启/断流）按 maxBackfill 封顶。
+ * 第一次没有记录时只看 initialLookback，避免把几天前的 @我 翻出来生成过期草稿。
+ */
+function groupDiscoverySince(state, cfg, now) {
+  const anchor = Number(state.lastGroupFetchAt) || (now - (cfg.initialLookbackSeconds || 900) * 1000);
+  const overlap = Math.max(0, (cfg.overlapSeconds || 0) * 1000);
+  const floor = now - (cfg.maxBackfillSeconds || 86400) * 1000;
+  return Math.max(anchor - overlap, floor);
+}
+
+/**
+ * 全群 @我 扫描：一次跨群 list-mentions，把命中的群逐个走正常代答流程。
+ * 只做一次调用，群里 @我 的概率很低，不需要按会话轮询。
+ */
+async function discoverAllGroupMentions(reason = 'discover') {
+  const cfg = cfgNow();
+  if (cfg.groupScope !== 'all' || cfg.enabled === false || store.isPaused()) {
+    return { ok: false, error: '未启用全群模式' };
+  }
+  if (running) {
+    scheduleGroupDiscovery(30_000);
+    return { ok: false, error: '上一轮还在跑' };
+  }
+  const now = Date.now();
+  const state = store.load();
+  const sinceMs = groupDiscoverySince(state, cfg, now);
+  const res = await dwsFor().listMentions({}, {
+    sinceMs,
+    limit: 100,
+    timeZone: cfg.timeZone || 'Asia/Shanghai',
+    now
+  });
+  if (!res.ok) {
+    warn('全群 @我 发现失败：', res.error?.message);
+    return { ok: false, error: res.error?.message };
+  }
+  const byChat = new Map();
+  for (const message of res.messages) {
+    const chatId = String(message.chatId || '');
+    if (!chatId) continue;
+    if (!byChat.has(chatId)) byChat.set(chatId, []);
+    byChat.get(chatId).push(message);
+  }
+  if (byChat.size > 0) log(`[discover] 全群 @我：${byChat.size} 个会话有你`);
+  let failed = 0;
+  for (const [chatId, messages] of byChat) {
+    const result = await runOneCycle(reason, {
+      type: 'group-adhoc', chatId, key: `g-${chatId.slice(-8)}`, messages
+    });
+    if (!result.ok) failed += 1;
+  }
+  // 有群没处理成功就不推进窗口，否则那几条消息会被下一次扫描跳过
+  const latest = store.load();
+  if (failed === 0) latest.lastGroupFetchAt = now;
+  store.save(latest);
+  if (failed > 0) scheduleGroupDiscovery(60_000);
+  return { ok: failed === 0, groups: chatIds.length, failed };
+}
+
+function scheduleGroupDiscovery(delayMs = 1_500) {
+  if (discoveryTimer) return;
+  discoveryTimer = setTimeout(() => {
+    discoveryTimer = null;
+    discoverAllGroupMentions('discover').catch((err) => warn('全群 @我 发现异常：', err.message));
+  }, delayMs);
+  discoveryTimer.unref?.();
 }
 
 const WATCHDOG_INTERVAL_MS = 15_000;

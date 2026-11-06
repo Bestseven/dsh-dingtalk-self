@@ -184,3 +184,17 @@ test('群 pipeline：自己发的消息不处理', async () => {
   assert.equal(summary.fresh, 0);
   assert.equal(summary.confirms.length, 0);
 });
+
+test('群 pipeline：机器人 @ 不代答，人发的照常出草稿', async () => {
+  const h = harness({
+    messages: [
+      { messageId: 'm1', text: '@我 值班工单提醒', senderId: 'BOT1', sendType: 'robot', createTime: BASE - 2000 },
+      { messageId: 'm2', text: '@我 接口什么时候上？', senderId: 'U1', sendType: 'user', createTime: BASE - 1000 }
+    ]
+  });
+  const summary = await h.run();
+  assert.equal(summary.fresh, 1, '机器人那条不进入待处理');
+  assert.equal(summary.confirms.length, 1);
+  const key = contactKey(h.cfg.contacts[0]);
+  assert.ok(h.store.peek().confirm[key], '人发的应该出草稿');
+});
