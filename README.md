@@ -20,9 +20,10 @@ DSH 插件：**钉钉代答**。别人在钉钉问你，agent 自己去你绑定
 链路：
 
 ```
-对方私聊你
-   ↓  dws chat message list --open-dingtalk-id   （以你身份读）
+对方私聊你 / 群里 @你
+   ↓  dws event +listen-im 常驻订阅（all-direct + at-me）   ← 没有定时轮询
 过滤 / 去重 / 合并
+   ↓  dws chat message list 只拉命中的会话（启动/恢复时按 lastFetchAt 补断档）
    ↓  投递到绑定的 DSH 工作区（仅可查看）
 生成回复
    ↓  出站护栏（禁代码 / 禁路径 / 禁内网地址）
@@ -30,6 +31,9 @@ dws chat message send --ai-tag=false --idempotency-key
    ↓
 对方看到「你」发的普通消息
 ```
+
+订阅断开 2 分钟由看门狗重启，10 分钟还没恢复会弹系统通知；期间不退回轮询，
+所以断流期间的消息不会补推，恢复后靠 `lastFetchAt` 补一轮。
 
 ---
 
@@ -86,7 +90,7 @@ dws auth status         # 应返回 "authenticated": true
 |---|---|
 | 运行状态 | dws 登录态 / 本人 userId、急停开关、**立即检查一次**、**上次检查**（读了几条 / 新私聊几条 / 出了什么）、重新诊断、刷新、版本、配置来源、计数 |
 | 监听分组 | **一个工作区挂多位联系人**：每组一张卡 = 工作区下拉 + 成员列表（从钉钉通讯录搜索选人，姓名/ID 只读）+ 组级「允许真实发送」。每位联系人使用独立会话，互不串上下文 |
-| 行为设置 | 总开关、三档模式、轮询间隔、每小时上限、回复字数上限、静默时段 |
+| 行为设置 | 总开关、三档模式、合并窗口、断档补抓上限、每小时上限、回复字数上限、静默时段 |
 | 模拟回答 | 粘贴一条对方可能发来的消息，走真实生成通道跑一遍但**不发送**，看它会怎么答（可能耗时 1–3 分钟） |
 | 待确认草稿 | 每条可「发送」/「丢弃」 |
 | 最近草稿 / 最近审计 | 新的在前，用于回看为什么回/为什么没回 |
@@ -131,8 +135,8 @@ POST /dsh-dingtalk-self/api/test-reply         { message }   // 模拟回答，�
 | `contacts[].workspaceId` | — | **绑定到哪个 DSH 工作区**（存工作区 id，界面显示标题；同一个人一个条目，同一工作区多人 = 多条 `workspaceId` 相同的联系人） |
 | `contacts[].autoReply` | `false` | 是否允许真实发送 |
 | `contacts[].sessionId` | 空 | 指定要接管的会话；留空时由插件在首次生成后自动记录（`state.sessions`），每人的上下文互相隔离 |
-| `pollIntervalSeconds` | `60` | 轮询间隔（≥10） |
-| `initialLookbackSeconds` | `900` | **首次启用**（还没有游标）时回看多久的私聊；之后只看 `overlapSeconds` |
+| `maxBackfillSeconds` | `86400` | 断档补抓上限：启动/订阅恢复后最多回看多久（秒） |
+| `initialLookbackSeconds` | `900` | **首次启用**（还没有游标和抓取记录）时回看多久的私聊；之后按 `lastFetchAt` 补 |
 | `mergeWindowSeconds` | `20` | 连发合并窗口 |
 | `quietHours` | 关 | 静默时段，命中转草稿 |
 | `limits.maxRepliesPerHour` | `10` | 每人每小时上限 |

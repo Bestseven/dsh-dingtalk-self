@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 
-const { extractHints, classifyLine, streamArgs, createEventStream } = await import('../lib/core/stream.js');
+const { extractHints, classifyLine, parseTransport, streamArgs, createEventStream } = await import('../lib/core/stream.js');
 
 test('extractHints：扁平字段', () => {
   const h = extractHints({
@@ -161,4 +161,58 @@ test('createEventStream：stop 之后不再重启', async () => {
   children[0].emit('exit', 0, null);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(children.length, 1, '主动停止后不应该再拉起');
+});
+
+test('parseTransport：解析 dws 的传输层状态行', () => {
+  const t = parseTransport('[event] transport {"observed":true,"state":"degraded","source":"inferred","reconnect_count":12}');
+  assert.equal(t.state, 'degraded');
+  assert.equal(t.reconnectCount, 12);
+  assert.equal(parseTransport('[event] ready event_key=user_im_message_receive_at'), null);
+  assert.equal(parseTransport('随便一行日志'), null);
+});
+
+test('createEventStream：transport degraded 时 ready 置 false，重连后恢复', () => {
+  const { spawn, children } = fakeSpawn();
+  const stream = createEventStream({ dwsPath: 'dws', spawn, kinds: ['all-direct'] });
+  stream.start();
+  children[0].stdout.emit('data', '[event] ready event_key=user_im_message_receive_o2o_all\n');
+  assert.equal(stream.state().ready, true);
+
+  children[0].stdout.emit(
+    'data',
+    '[event] transport {"observed":true,"state":"degraded","source":"inferred","reconnect_count":12}\n'
+  );
+  assert.equal(stream.state().ready, false, 'dws 自己说 degraded 时不能还显示 ready');
+  assert.equal(stream.state().sources[0].transport.state, 'degraded');
+
+  children[0].stdout.emit(
+    'data',
+    '[event] transport {"observed":true,"state":"connected","source":"inferred","reconnect_count":12}\n'
+  );
+  assert.equal(stream.state().ready, true);
+  assert.equal(stream.state().sources[0].transport.state, 'connected');
+});
+
+test('createEventStream：事件到达后 lastEventAt 出现在快照里', () => {
+  const { spawn, children } = fakeSpawn();
+  const stream = createEventStream({ dwsPath: 'dws', spawn, kinds: ['all-direct'] });
+  stream.start();
+  children[0].stdout.emit('data', '[event] ready event_key=x\n');
+  children[0].stdout.emit('data', '{"conversationId":"cidX","text":"在吗"}\n');
+  assert.ok(stream.state().sources[0].lastEventAt > 0);
+});
+
+test('createEventStream：stderr 上的 transport 状态也要认', () => {
+  const { spawn, children } = fakeSpawn();
+  const stream = createEventStream({ dwsPath: 'dws', spawn, kinds: ['at-me'] });
+  stream.start();
+  children[0].stderr.emit('data', '[event] ready event_key=user_im_message_receive_at\n');
+  assert.equal(stream.state().ready, true);
+
+  children[0].stderr.emit(
+    'data',
+    '[event] transport {"observed":true,"state":"degraded","source":"inferred","reconnect_count":12}\n'
+  );
+  assert.equal(stream.state().ready, false);
+  assert.equal(stream.state().sources[0].transport.state, 'degraded');
 });

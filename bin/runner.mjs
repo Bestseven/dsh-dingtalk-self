@@ -31,8 +31,8 @@ import { createDws, resolveDwsPath } from '../lib/core/dws.js';
 import { contactKey } from '../lib/core/policy.js';
 import { createEventStream } from '../lib/core/stream.js';
 import { createHeadlessAgent } from '../lib/agents/headless.js';
-import { advanceHealth, cycleFailed, emptyHealth, inBackoff } from '../lib/core/health.js';
-import { notifyHealth } from '../lib/core/notify.js';
+import { advanceHealth, cycleFailed, emptyHealth } from '../lib/core/health.js';
+import { notifyHealth, showNotification } from '../lib/core/notify.js';
 import { renderToPng } from '../lib/core/render.js';
 import { readCredentialEnv } from '../lib/core/credentials.js';
 import { withDefaults } from '../lib/settings.js';
@@ -105,6 +105,16 @@ let streamState = { ready: false, degraded: false, sources: [] };
 const streamTimers = new Map();
 let stream = null;
 let lastStreamFullAt = 0;
+let streamDownSince = 0;
+let streamDownNotified = false;
+let streamWasDown = false;
+let lastStreamRestartAt = 0;
+let catchupTimer = null;
+let catchupRetries = 0;
+let deferredTimer = null;
+let deferredRuns = 0;
+let retryTimer = null;
+let retryAttempts = 0;
 const deepKeys = new Set();
 
 function cfgNow() {
@@ -292,6 +302,11 @@ async function runOneCycle(reason = 'auto', only = null) {
     state.lastCycle = compact;
     store.save(state);
     lastSummary = merged;
+    // 没有定时轮询之后，这两类「等下一轮」必须有人接着跑，否则会一直悬着：
+    // 合并窗口把消息留在 pending、生成失败把 pending 留着重试。
+    if (merged.deferred.length > 0) scheduleDeferredRun();
+    else deferredRuns = 0;
+    scheduleGenerateRetry(merged);
     log('一轮完成：', JSON.stringify(compact));
     return { ok: true, cycle: compact };
   } catch (err) {
@@ -336,7 +351,7 @@ function scheduleStreamRun(target) {
 function startStream() {
   const cfg = cfgNow();
   if (cfg.streamEnabled === false) {
-    log('订阅已关闭，纯轮询');
+    log('订阅已关闭：不再自动收消息（只保留手动检查）');
     return;
   }
   stream = createEventStream({
@@ -344,8 +359,29 @@ function startStream() {
     profile: cfg.dwsProfile || '',
     logger: (msg) => log(msg),
     onState: (state) => {
+      const previous = new Map((streamState.sources || []).map((s) => [s.kind, s]));
       streamState = state;
       writeHeartbeat({ stream: streamState });
+
+      // 整体断过（进程重启 / 断网）再回到 ready：断档期间的事件不会补推，补一轮。
+      if (!state.ready) {
+        streamWasDown = true;
+      } else if (streamWasDown) {
+        streamWasDown = false;
+        scheduleCatchup('stream-recovered');
+      }
+
+      // 单个订阅真断过（degraded/reconnecting）再回到 connected：补一轮。
+      // idle→connected 是 dws 的正常空闲重连，不触发，避免变回"每 15 分钟全量抓一遍"。
+      for (const source of state.sources || []) {
+        const before = previous.get(source.kind) || {};
+        const transportNow = source.transport?.state || '';
+        const transportBefore = before.transport?.state || '';
+        if (transportNow === 'connected' && (transportBefore === 'degraded' || transportBefore === 'reconnecting')) {
+          scheduleCatchup('stream-recovered');
+          break;
+        }
+      }
     },
     onEvent: ({ kind, hints, raw }) => {
       const target = matchStreamTarget(hints);
@@ -372,16 +408,110 @@ function startStream() {
   log('订阅已启动');
 }
 
-function startTicker() {
-  const timer = setInterval(async () => {
+/**
+ * 断档补一轮：只在启动/订阅恢复后触发，没有定时器，不是轮询。
+ * 抓取本身会按每个会话的 lastFetchAt 回看，见 pipeline.js。
+ */
+function scheduleCatchup(reason) {
+  if (catchupTimer) return;
+  // 刚跑过一轮（启动/事件/手动）就不用重复抓
+  if (Date.now() - lastRunAt < 60_000) return;
+  const delay = Math.max(3_000, (cfgNow().mergeWindowSeconds || 0) * 1000);
+  catchupTimer = setTimeout(async () => {
+    catchupTimer = null;
+    const result = await runOneCycle(reason).catch((err) => ({ ok: false, error: err.message }));
+    if (result.ok) {
+      catchupRetries = 0;
+    } else if (/上一轮/.test(result.error || '') && catchupRetries < 3) {
+      // 补抓撞上正在跑的一轮：等它结束再试，最多 3 次
+      catchupRetries += 1;
+      setTimeout(() => scheduleCatchup(reason), 30_000).unref?.();
+    }
+  }, delay);
+  catchupTimer.unref?.();
+}
+
+function restartStream() {
+  try { stream?.stop?.(); } catch { /* 旧连接可能已经死了 */ }
+  stream = null;
+  streamState = { ready: false, degraded: false, sources: [] };
+  writeHeartbeat({ stream: streamState });
+  startStream();
+}
+
+/**
+ * 合并窗口把消息留在 pending：窗口过去后再跑一次。
+ * 没有定时轮询之后，这一步没人做就会「收到了但永远不发」。
+ */
+function scheduleDeferredRun() {
+  if (deferredTimer) return;
+  if (deferredRuns >= 3) return; // 兜底：窗口反复判定不通过时不要再空转
+  deferredRuns += 1;
+  const delay = Math.max(3_000, (cfgNow().mergeWindowSeconds || 0) * 1000 + 1_000);
+  deferredTimer = setTimeout(() => {
+    deferredTimer = null;
+    runOneCycle('merge-window').catch((err) => warn('合并窗口补跑失败：', err.message));
+  }, delay);
+  deferredTimer.unref?.();
+}
+
+/** 生成失败（模型超时等）：消息还在 pending，退避重试，最多 3 次。 */
+function scheduleGenerateRetry(summary) {
+  const failed = (summary.errors || []).some((e) => e.stage === 'generate' || e.stage === 'unexpected');
+  if (!failed) {
+    retryAttempts = 0;
+    return;
+  }
+  if (retryTimer || retryAttempts >= 3) return;
+  retryAttempts += 1;
+  const delay = 60_000 * retryAttempts;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    runOneCycle('retry').catch((err) => warn('生成重试失败：', err.message));
+  }, delay);
+  retryTimer.unref?.();
+  warn(`[retry] 生成失败，${Math.round(delay / 1000)}s 后重试（第 ${retryAttempts} 次）`);
+}
+
+const WATCHDOG_INTERVAL_MS = 15_000;
+const STREAM_RESTART_AFTER_MS = 2 * 60_000;
+const STREAM_RESTART_MIN_MS = 2 * 60_000;
+const STREAM_RESTART_MAX_MS = 30 * 60_000;
+const STREAM_ALERT_AFTER_MS = 10 * 60_000;
+let streamRestartGapMs = STREAM_RESTART_MIN_MS;
+
+/**
+ * 纯订阅模式：没有任何定时抓取。看门狗只负责「订阅死了要知道、要自己拉起来」。
+ * 不轮询意味着断流期间的事件不会补推 —— 所以必须喊人，不能悄悄失效。
+ */
+function startWatchdog() {
+  const timer = setInterval(() => {
     const cfg = cfgNow();
-    if (!cfg.enabled || running) return;
-    if (store.isPaused()) return;
-    const pollSeconds = streamState.ready ? (cfg.streamFallbackSeconds ?? 180) : (cfg.pollIntervalSeconds || 60);
-    if (Date.now() - lastRunAt < Math.max(10, pollSeconds) * 1000) return;
-    if (inBackoff({ backoffUntil: store.load().health?.backoffUntil || 0 }, Date.now())) return;
-    await runOneCycle('auto');
-  }, 5_000);
+    if (cfg.streamEnabled === false) return;
+    if (streamState.ready) {
+      streamDownSince = 0;
+      streamRestartGapMs = STREAM_RESTART_MIN_MS;
+      if (streamDownNotified) {
+        streamDownNotified = false;
+        log('[stream] 订阅已恢复');
+        showNotification('钉钉代答', '订阅已恢复，新消息会继续代答');
+      }
+      return;
+    }
+    if (!streamDownSince) streamDownSince = Date.now();
+    const downMs = Date.now() - streamDownSince;
+    if (downMs >= STREAM_RESTART_AFTER_MS && Date.now() - lastStreamRestartAt >= streamRestartGapMs) {
+      lastStreamRestartAt = Date.now();
+      streamRestartGapMs = Math.min(STREAM_RESTART_MAX_MS, streamRestartGapMs * 2);
+      warn(`[stream] 已 ${Math.round(downMs / 1000)}s 未就绪，重启订阅（下次最快 ${Math.round(streamRestartGapMs / 60_000)} 分钟）`);
+      restartStream();
+    }
+    if (downMs >= STREAM_ALERT_AFTER_MS && !streamDownNotified) {
+      streamDownNotified = true;
+      warn('[stream] 订阅断开超过 10 分钟，期间不会自动回复');
+      showNotification('钉钉代答', '订阅连接已断开，期间不会自动回复；正在后台重试');
+    }
+  }, WATCHDOG_INTERVAL_MS);
   timer.unref?.();
 }
 
@@ -534,7 +664,7 @@ async function main() {
   startHttp();
   writeHeartbeat({ stream: streamState });
   startStream();
-  startTicker();
+  startWatchdog();
 
   const beat = setInterval(() => writeHeartbeat({ stream: streamState }), HEARTBEAT_MS);
   beat.unref?.();
