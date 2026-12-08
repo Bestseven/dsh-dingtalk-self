@@ -39,6 +39,7 @@ import { proactiveLimits, sendProactive } from '../lib/core/proactive.js';
 import { guardLevelFor, isInRoster, noteSend, sendBudget } from '../lib/core/proactive.js';
 import { guardReply } from '../lib/core/guard.js';
 import { deliver, recentOutbound } from '../lib/core/outbound.js';
+import { formatOutbound } from '../lib/core/format-outbound.js';
 import {
   chatTargetKey, formatChatHistory, normalizeChatTarget, readIncomingChat, rememberChatMessage, searchChatDirectory,
 } from '../lib/core/chat-inbox.js';
@@ -826,6 +827,9 @@ async function handleInboxApi(route, req, res) {
     bodyText = guarded.text;
     guardHits = guarded.hits || [];
   }
+  // 长文字结构化；聊天收件箱发的是纯文本，用 • 分点
+  const laidOut = formatOutbound(bodyText, { mode: 'text', ...(cfg.format || {}) });
+  bodyText = laidOut.text;
 
   const localId = `pulse:${requestId}`;
   const previous = (store.load().chatInbox || []).find((message) => message.requestId === requestId);
