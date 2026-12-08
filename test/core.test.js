@@ -716,3 +716,134 @@ test('行数太少不出图（避免一句话也配图）', async () => {
   const audit = h.store.peek().audit.find((a) => a.action === 'render');
   assert.match(audit.detail, /少于 3 行/);
 });
+
+// 图片聊天记录直接忽略，不生成兜底回复，也不进入工具检索。
+test('带文字占位的图片消息也跳过：不生成、不发送、不留待确认', async () => {
+  const images = [
+    msg('image-typed', '截图内容', { type: 'image' }),
+    msg('image-mime', '截图内容', { type: 'image/png' }),
+    msg('image-placeholder', '[图片消息](mediaId=$example)'),
+    msg('image-short', '[图片]'),
+    msg('image-unknown-type', '[图片消息](mediaId=$example)', { type: '' })
+  ];
+  const h = harness({ messages: images, config: { mode: 'auto', images: { enabled: false }, contacts: [{ name: '张三', openDingTalkId: 'OD1', autoReply: true }] } });
+  const s = await h.run();
+  assert.equal(h.calls.generate, 0);
+  assert.deepEqual(h.calls.send, []);
+  assert.deepEqual(s.drafts, []);
+  assert.deepEqual(s.confirms, []);
+  assert.deepEqual(h.store.peek().confirm, {});
+  for (const m of images) assert.equal(h.store.peek().seen[m.messageId], BASE);
+  assert.equal((await h.run()).fresh, 0, '下轮不重复处理已忽略图片');
+});
+
+test('图文混合批次只把文字交给生成器，不传 mediaId（图片开关关闭）', async () => {
+  const h = harness({ config: { images: { enabled: false } }, messages: [
+    msg('batch-image', '[图片消息](mediaId=$secret)'),
+    msg('batch-text', '这个接口怎么配置？'),
+    msg('inline-image', '文字说明\n[图片消息](mediaId=$inline)')
+  ] });
+  let received;
+  h.adapters.generate = async ({ messages }) => { received = messages; return { ok: true, reply: '配置说明' }; };
+  const s = await h.run();
+  assert.deepEqual(received.map((m) => m.text), ['这个接口怎么配置？', '文字说明']);
+  assert.doesNotMatch(JSON.stringify(received), /mediaId|\$secret|\$inline/);
+  assert.equal(s.drafts.length, 1);
+  assert.equal(h.store.peek().seen['batch-image'], BASE);
+});
+
+test('升级前缓冲的图片也清除，保留文字继续处理（图片开关关闭）', async () => {
+  const h = harness({ config: { images: { enabled: false } } });
+  const key = contactKey(h.cfg.contacts[0]);
+  h.store.peek().pending[key] = [msg('old-image', '[图片消息](mediaId=$old)')];
+  await h.run();
+  assert.equal(h.calls.generate, 0);
+  assert.deepEqual(h.store.peek().pending[key], []);
+  assert.equal(h.store.peek().seen['old-image'], BASE);
+  h.store.peek().pending[key] = [msg('old-image-2', '[图片]'), msg('old-text', '普通文字')];
+  let received;
+  h.adapters.generate = async ({ messages }) => { received = messages; return { ok: true, reply: '文字回复' }; };
+  assert.equal((await h.run()).drafts.length, 1);
+  assert.deepEqual(received.map((m) => m.messageId), ['old-text']);
+});
+
+test('普通文字提及图片时不误过滤', async () => {
+  const h = harness({ messages: [msg('text-about-image', '图片服务的接口地址是什么？')] });
+  assert.equal((await h.run()).drafts.length, 1);
+  assert.equal(h.calls.generate, 1);
+});
+
+
+// —— 入站图片：开关打开后，图片消息进模型，mediaId 换成下载后的本机路径 ——
+
+test('图片开关打开：纯图片消息不再丢弃，交给下载器换成本机路径', async () => {
+  const h = harness({
+    config: { images: { enabled: true, maxCount: 2, maxBytes: 1024 * 1024 } },
+    messages: [msg('img-1', '[图片消息](mediaId=$media-1)')]
+  });
+  let preparedInput;
+  let received;
+  h.adapters.prepareImages = async (messages) => {
+    preparedInput = messages;
+    return messages.map((m) => ({
+      ...m,
+      images: m.images.map((img) => ({ ...img, localPath: '/tmp/media/1.png' }))
+    }));
+  };
+  h.adapters.generate = async ({ messages }) => { received = messages; return { ok: true, reply: '这是调试日志截图' }; };
+  const s = await h.run();
+  assert.ok(preparedInput, 'prepareImages 应被调用');
+  assert.deepEqual(preparedInput[0].images, [{ mediaId: '$media-1' }]);
+  assert.deepEqual(received[0].images, [{ mediaId: '$media-1', localPath: '/tmp/media/1.png' }]);
+  assert.equal(received[0].text, '');
+  assert.equal(s.drafts.length, 1);
+});
+
+test('图片开关打开：下载失败也照样进模型，只是带上失败原因', async () => {
+  const h = harness({
+    config: { images: { enabled: true } },
+    messages: [msg('img-2', '[图片消息](mediaId=$media-2)'), msg('txt-2', '这个报错怎么处理？')]
+  });
+  let received;
+  h.adapters.prepareImages = async (messages) => messages.map((m) => ({
+    ...m,
+    images: (m.images || []).map((img) => ({ ...img, error: '下载失败' }))
+  }));
+  h.adapters.generate = async ({ messages }) => { received = messages; return { ok: true, reply: '麻烦把报错文字发我' }; };
+  const s = await h.run();
+  assert.equal(s.drafts.length, 1);
+  assert.deepEqual(received.map((m) => m.messageId), ['img-2', 'txt-2']);
+  assert.equal(received[0].images[0].error, '下载失败');
+  assert.equal(received[0].images[0].localPath, undefined);
+});
+
+test('图片开关打开：prepareImages 抛错不拖垮整轮，退回原始消息', async () => {
+  const h = harness({
+    config: { images: { enabled: true } },
+    messages: [msg('img-3', '[图片消息](mediaId=$media-3)')]
+  });
+  let received;
+  h.adapters.prepareImages = async () => { throw new Error('dws 挂了'); };
+  h.adapters.generate = async ({ messages }) => { received = messages; return { ok: true, reply: '图没加载出来' }; };
+  const s = await h.run();
+  assert.equal(s.drafts.length, 1);
+  assert.equal(received[0].images[0].mediaId, '$media-3');
+  const audit = h.store.peek().audit.find((a) => a.action === 'image');
+  assert.match(audit.error, /dws 挂了/);
+});
+
+
+test('图片开关打开：缓冲中的图片消息重试时不被当成空消息丢掉', async () => {
+  const h = harness({ config: { images: { enabled: true } } });
+  const key = contactKey(h.cfg.contacts[0]);
+  h.store.peek().pending[key] = [
+    { messageId: 'buffered-img', text: '', images: [{ mediaId: '$keep', localPath: '/tmp/media/keep.png' }], createTime: BASE - 1000 }
+  ];
+  let received;
+  h.adapters.prepareImages = async (messages) => messages;
+  h.adapters.generate = async ({ messages }) => { received = messages; return { ok: true, reply: '看到了' }; };
+  const s = await h.run();
+  assert.equal(s.drafts.length, 1);
+  assert.equal(received[0].messageId, 'buffered-img');
+  assert.equal(received[0].images[0].localPath, '/tmp/media/keep.png');
+});

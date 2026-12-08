@@ -59,6 +59,7 @@ window.__ModuleLoader__.load({
       statsTitle: '计数',
       statDrafts: '草稿',
       statSent: '已发送',
+      statProactive: '主动发送',
       statSkipped: '已跳过',
       statBlocked: '已拦截',
       statErrors: '错误',
@@ -111,6 +112,11 @@ window.__ModuleLoader__.load({
       attachmentsCountHint: '0–5',
       attachmentsBytesHint: '1–50',
       attachmentsHint: '钉钉里会作为文件附件补发（文字之后另一条消息），不是内联大图；只允许工作区内已存在的图片或 pdf/docx/xlsx/csv/md/txt/zip。「生成配图」由插件渲染，不受此项控制。',
+      imagesTitle: '读取对方发的图片',
+      imagesEnabled: '允许模型看对方发来的图片',
+      imagesMaxCount: '每轮最多几张',
+      imagesCountHint: '0–9',
+      imagesHint: '图片会先下载到本机，再交给模型用 read_image 看（和你在 DSH 里发图同一条链路）。回复模型必须支持图片输入，否则会如实回「图没加载出来」。只读本轮图片，不碰历史消息。',
       invalidAttachmentsCount: '最多张数需为 0–5 的整数',
       invalidAttachmentsBytes: '单个上限需为 1–50 MB 的整数',
       renderTitle: '生成配图（表格 / 柱状图 / 流程 / 步骤）',
@@ -222,6 +228,30 @@ window.__ModuleLoader__.load({
       draftAt: '生成于 {time}',
       draftMissingContact: '草稿缺少联系人名称',
 
+      proactiveTitle: '主动发送',
+      proactiveHint: '以你本人身份，直接给钉钉同事或群发一条消息；不进入代答草稿队列。',
+      proactivePickLabel: '收件人',
+      proactivePickList: '从监听名单选择',
+      proactivePickNone: '从监听名单选择…',
+      proactiveSearchPlaceholder: '或搜索钉钉同事姓名…',
+      proactiveSearchBtn: '搜索',
+      proactiveSearching: '搜索中…',
+      proactiveSearchEmpty: '没搜到匹配的同事，换关键词试试',
+      proactiveSearchError: '搜索失败',
+      proactiveSelected: '将发送给：{name}',
+      proactiveClear: '清除',
+      proactiveGroupLabel: '群「{name}」',
+      proactiveTextPlaceholder: '给同事的消息，支持换行；发送前会再确认一次',
+      proactiveChars: '已输入 {count} / {max}',
+      proactiveSend: '发送',
+      proactiveSending: '发送中…',
+      proactiveSent: '已发送',
+      proactiveConfirm: '确认给「{name}」发送？',
+      proactiveDisabled: '主动发送已关闭（配置 proactive.enabled=false）',
+      proactiveEmptyText: '监听名单为空：用下面的搜索选择收件人。',
+      proactiveNoTarget: '请先选择收件人',
+      proactiveNoText: '请先输入消息正文',
+
       recentDraftsTitle: '最近草稿',
       recentDraftsHint: '最近生成的草稿，新的在上。',
       recentDraftsEmpty: '还没有生成过草稿。',
@@ -237,6 +267,7 @@ window.__ModuleLoader__.load({
       kindSent: '发送',
       kindPaused: '急停',
       kindDiscarded: '丢弃',
+      kindProactive: '主动发送',
 
       saveTitle: '保存修改',
       saveHint: '保存后立即热生效；刷新会丢弃未保存的修改。',
@@ -247,6 +278,14 @@ window.__ModuleLoader__.load({
       savedToast: '已保存',
       savedToastFile: '已保存到状态目录 config.json',
       noChanges: '没有需要保存的修改',
+
+      tabDashboard: '控制台 / 代答动态',
+      tabConfig: '规则与行为配置',
+      editDraft: '编辑改稿',
+      cancelEdit: '取消编辑',
+      saveAndSend: '发送修改稿',
+      pollDeprecated: '纯订阅下已弃用',
+      recentSentHint: '刚才已成功发送给「{name}」',
     };
 
     const EN = {
@@ -292,6 +331,7 @@ window.__ModuleLoader__.load({
       statsTitle: 'Counters',
       statDrafts: 'Drafts',
       statSent: 'Sent',
+      statProactive: 'Direct',
       statSkipped: 'Skipped',
       statBlocked: 'Blocked',
       statErrors: 'Errors',
@@ -344,7 +384,13 @@ window.__ModuleLoader__.load({
       attachmentsCountHint: '0–5',
       attachmentsBytesHint: '1–50',
       attachmentsHint: 'DingTalk delivers them as file attachments (a separate message after the text), not inline images; only existing png/jpg/webp/gif/pdf files inside the workspace are allowed. Generating images itself requires turning read-only off and a drawing backend.',
+      imagesTitle: 'Incoming images',
+      imagesEnabled: 'Let the model look at images people send you',
+      imagesMaxCount: 'Max images per reply',
+      imagesCountHint: '0–9',
+      imagesHint: 'Images are downloaded locally and read with read_image (the same path as attaching an image in DSH). The reply model must accept image input; otherwise the reply will honestly say it could not load the image.',
       invalidAttachmentsCount: 'Max attachments must be an integer between 0 and 5',
+      invalidImagesCount: 'Max images per reply must be an integer between 0 and 9',
       invalidAttachmentsBytes: 'Max file size must be an integer between 1 and 50 MB',
       renderTitle: 'Generated images (table / bar / flow / steps)',
       renderEnabled: 'Allow the model to output table / bar / flow / step images',
@@ -455,6 +501,30 @@ window.__ModuleLoader__.load({
       draftAt: 'created {time}',
       draftMissingContact: 'The draft has no contact name',
 
+      proactiveTitle: 'Send directly',
+      proactiveHint: 'Send a message to a DingTalk colleague or group as yourself; it does not go through the auto-reply draft queue.',
+      proactivePickLabel: 'Recipient',
+      proactivePickList: 'Pick from the watched list',
+      proactivePickNone: 'Pick from the watched list…',
+      proactiveSearchPlaceholder: 'Or search a DingTalk colleague by name…',
+      proactiveSearchBtn: 'Search',
+      proactiveSearching: 'Searching…',
+      proactiveSearchEmpty: 'No matching colleague, try another keyword',
+      proactiveSearchError: 'Search failed',
+      proactiveSelected: 'Sending to: {name}',
+      proactiveClear: 'Clear',
+      proactiveGroupLabel: 'Group "{name}"',
+      proactiveTextPlaceholder: 'Message for the colleague; line breaks allowed; you will be asked to confirm before sending',
+      proactiveChars: '{count} / {max} characters',
+      proactiveSend: 'Send',
+      proactiveSending: 'Sending…',
+      proactiveSent: 'Sent',
+      proactiveConfirm: 'Send to {name}?',
+      proactiveDisabled: 'Direct sending is off (proactive.enabled=false)',
+      proactiveEmptyText: 'The watched list is empty: use the search below to pick a recipient.',
+      proactiveNoTarget: 'Pick a recipient first',
+      proactiveNoText: 'Enter the message first',
+
       recentDraftsTitle: 'Recent drafts',
       recentDraftsHint: 'Recently generated drafts, newest first.',
       recentDraftsEmpty: 'No drafts generated yet.',
@@ -470,6 +540,7 @@ window.__ModuleLoader__.load({
       kindSent: 'send',
       kindPaused: 'pause',
       kindDiscarded: 'discarded',
+      kindProactive: 'Sent directly',
 
       saveTitle: 'Save changes',
       saveHint: 'Applies immediately; a refresh drops unsaved edits.',
@@ -480,6 +551,14 @@ window.__ModuleLoader__.load({
       savedToast: 'Saved',
       savedToastFile: 'Saved to dataDir/config.json',
       noChanges: 'Nothing to save',
+
+      tabDashboard: 'Console & Activity',
+      tabConfig: 'Rules & Settings',
+      editDraft: 'Edit',
+      cancelEdit: 'Cancel edit',
+      saveAndSend: 'Send modified',
+      pollDeprecated: 'Deprecated in stream mode',
+      recentSentHint: 'Just sent to "{name}"',
     };
 
     /** 客户端 cordis 上下文里的 locale 服务；不可用时为 null（此时固定中文）。 */
@@ -721,6 +800,7 @@ window.__ModuleLoader__.load({
       paused: 'kindPaused',
       pause: 'kindPaused',
       discarded: 'kindDiscarded',
+      proactive: 'kindProactive',
     };
 
     function cloneConfig(config) {
@@ -992,6 +1072,20 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const draftImages = draft.images && typeof draft.images === 'object' ? draft.images : {};
+      const configImages = config.images && typeof config.images === 'object' ? config.images : {};
+      const configImagesMax = toInt(configImages.maxCount, 2);
+      const imagesMaxRaw = draftImages.maxCount !== undefined ? draftImages.maxCount : configImagesMax;
+      const imagesMaxOk = isIntInRange(imagesMaxRaw, 0, 9);
+      if (!imagesMaxOk) errors.push(translate('invalidImagesCount'));
+      if (imagesMaxOk) {
+        const nextImages = Object.assign({}, configImages, {
+          enabled: draftImages.enabled !== undefined ? draftImages.enabled === true : configImages.enabled === true,
+          maxCount: toInt(imagesMaxRaw, configImagesMax),
+        });
+        if (JSON.stringify(nextImages) !== JSON.stringify(configImages)) patch.images = nextImages;
+      }
+
       const draftAgent = draft.agent && typeof draft.agent === 'object' ? draft.agent : {};
       const configAgent = config.agent && typeof config.agent === 'object' ? config.agent : {};
       const nextAgent = Object.assign({}, configAgent, draftAgent, {
@@ -1120,6 +1214,8 @@ window.__ModuleLoader__.load({
 .dws-draft { border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; padding: 9px 11px; display: flex; flex-direction: column; gap: 6px; background: var(--dsw-alias-bg-layer-2); }
 .dws-draft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .dws-draft-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary); }
+.dws-proactive-selected { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 1px solid var(--dsw-alias-brand-primary); border-radius: 8px; padding: 6px 10px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); min-width: 0; }
+.dws-proactive-selected-name { font-size: 12px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
 .dws-audit { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .dws-audit-row { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--dsw-alias-border-l1); font-size: 12px; flex-wrap: wrap; }
 .dws-audit-row:last-child { border-bottom: none; }
@@ -1129,6 +1225,15 @@ window.__ModuleLoader__.load({
 .dws-toast { position: fixed; right: 20px; bottom: 20px; z-index: 20; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; padding: 8px 14px; font-size: 12px; background: var(--dsw-alias-bg-layer-1); }
 .dws-toast-ok { color: var(--dsw-alias-state-success-primary); border-color: var(--dsw-alias-state-success-primary); }
 .dws-toast-error { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); }
+.dws-tabs { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--dsw-alias-border-l1); padding-bottom: 8px; margin-bottom: 2px; }
+.dws-tab-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; background: transparent; color: var(--dsw-alias-label-secondary); border-radius: 6px; padding: 6px 14px; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.15s ease; }
+.dws-tab-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
+.dws-tab-btn-active { color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); border-color: var(--dsw-alias-border-l1); font-weight: 600; }
+.dws-tab-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; font-size: 11px; font-weight: 600; border-radius: 999px; background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
+.dws-tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary); display: inline-block; }
+.dws-tag-deprecated { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); border: 1px dashed var(--dsw-alias-border-l1); }
+.dws-draft-edit-box { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; width: 100%; }
+.dws-proactive-sent-hint { font-size: 12px; color: var(--dsw-alias-state-success-primary); display: flex; align-items: center; gap: 6px; }
 `;
 
     /* ============================== 组件辅助 ============================== */
@@ -1215,11 +1320,20 @@ window.__ModuleLoader__.load({
       const [contactSearch, setContactSearch] = React.useState({});
       const [groups, setGroups] = React.useState([]);
       const [pickerGroupKey, setPickerGroupKey] = React.useState(null);
+      const [proactiveTarget, setProactiveTarget] = React.useState(null);
+      const [proactiveText, setProactiveText] = React.useState('');
+      const [proactiveSearch, setProactiveSearch] = React.useState({ query: '', phase: 'idle', candidates: [], error: '' });
+      const [activeTab, setActiveTab] = React.useState('dashboard');
+      const [editingDrafts, setEditingDrafts] = React.useState({});
+      const [lastSentTargetName, setLastSentTargetName] = React.useState('');
       const dataRef = React.useRef(null);
       const groupKeySeq = React.useRef(0);
       const searchTimers = React.useRef({});
       const searchSeq = React.useRef({});
       const searchGeneration = React.useRef(0);
+      const proactiveTimer = React.useRef(null);
+      const proactiveSeq = React.useRef(0);
+      const proactiveGeneration = React.useRef(0);
 
       /** 分组视图用稳定 key；重建分组时会重新分配。 */
       function newGroupKey() {
@@ -1316,6 +1430,10 @@ window.__ModuleLoader__.load({
             clearTimeout(timers[key]);
           });
           searchTimers.current = {};
+          if (proactiveTimer.current) {
+            clearTimeout(proactiveTimer.current);
+            proactiveTimer.current = null;
+          }
           if (testTimerRef.current) {
             clearInterval(testTimerRef.current);
             testTimerRef.current = null;
@@ -1411,6 +1529,14 @@ window.__ModuleLoader__.load({
           const render = Object.assign({}, previous.render && typeof previous.render === 'object' ? previous.render : {});
           render[key] = value;
           return Object.assign({}, previous, { render: render });
+        });
+      }
+
+      function setImageField(key, value) {
+        updateDraft(function (previous) {
+          const images = Object.assign({}, previous.images && typeof previous.images === 'object' ? previous.images : {});
+          images[key] = value;
+          return Object.assign({}, previous, { images: images });
         });
       }
 
@@ -1667,7 +1793,7 @@ window.__ModuleLoader__.load({
         setToast(null);
       }
 
-      async function confirmDraft(item, action) {
+      async function confirmDraft(item, action, customText) {
         if (busy !== null) return;
         const contact = item && item.contact !== null && item.contact !== undefined ? String(item.contact) : '';
         const itemKey = item && item.key !== null && item.key !== undefined ? String(item.key) : contact;
@@ -1678,9 +1804,213 @@ window.__ModuleLoader__.load({
         setBusy('confirm:' + itemKey + ':' + action);
         setActionError(null);
         try {
-          await postJson('confirm', { contact: contact, action: action });
+          const payload = { contact: contact, action: action };
+          if (action === 'send' && typeof customText === 'string') {
+            payload.text = customText;
+          }
+          await postJson('confirm', payload);
+          setEditingDrafts(function (prev) {
+            const next = Object.assign({}, prev);
+            delete next[itemKey];
+            return next;
+          });
           await load('silent');
           setToast({ kind: 'ok', text: action === 'send' ? t('sendDone') : t('discardDone') });
+        } catch (error) {
+          fail(error);
+        } finally {
+          setBusy(null);
+        }
+      }
+
+      /* ---------------------------- 主动发送 ---------------------------- */
+
+      /** data.config.proactive 兜底：老配置没有该字段时 enabled=true、maxChars=2000。 */
+      function proactiveSettings() {
+        const config = data && data.config && typeof data.config === 'object' ? data.config : {};
+        const raw = config.proactive && typeof config.proactive === 'object' ? config.proactive : {};
+        const limit = Number(raw.maxChars);
+        return {
+          enabled: raw.enabled !== false,
+          maxChars: Number.isFinite(limit) && limit > 0 ? Math.round(limit) : 2000,
+        };
+      }
+
+      /** 收件人唯一值：私聊按 openDingTalkId/userId，群按 chatId。 */
+      function proactiveKey(target) {
+        if (!target || typeof target !== 'object') return '';
+        if (target.kind === 'group') {
+          const chatId = textOf(target.chatId).trim();
+          return chatId ? 'group:' + chatId : '';
+        }
+        const identity = textOf(target.openDingTalkId).trim() || textOf(target.userId).trim();
+        if (identity) return 'direct:' + identity;
+        const name = textOf(target.name).trim();
+        return name ? 'direct:name:' + name : '';
+      }
+
+      /** 收件人展示文案；群带「群」前缀。 */
+      function proactiveLabel(target) {
+        if (!target || typeof target !== 'object') return t('notAvailable');
+        const name = textOf(target.name).trim();
+        if (target.kind === 'group') {
+          return t('proactiveGroupLabel', { name: name || textOf(target.chatId).trim() || t('notAvailable') });
+        }
+        return name || textOf(target.openDingTalkId).trim() || textOf(target.userId).trim() || t('notAvailable');
+      }
+
+      /** 监听名单（私聊 + 群）转下拉选项；空名单时返回空数组。 */
+      function proactiveOptions() {
+        const config = data && data.config && typeof data.config === 'object' ? data.config : {};
+        const contacts = Array.isArray(config.contacts) ? config.contacts : [];
+        const groups = Array.isArray(config.groups) ? config.groups : [];
+        const options = [];
+        contacts.forEach(function (contact, index) {
+          if (!contact || typeof contact !== 'object') return;
+          const item = {
+            kind: 'direct',
+            name: textOf(contact.name).trim(),
+            openDingTalkId: textOf(contact.openDingTalkId).trim(),
+            userId: textOf(contact.userId).trim(),
+          };
+          const key = proactiveKey(item);
+          if (!key) return;
+          options.push({ key: 'direct-' + String(index), value: key, label: proactiveLabel(item), target: item });
+        });
+        groups.forEach(function (group, index) {
+          if (!group || typeof group !== 'object') return;
+          const item = {
+            kind: 'group',
+            name: textOf(group.name).trim(),
+            chatId: textOf(group.chatId).trim(),
+          };
+          const key = proactiveKey(item);
+          if (!key) return;
+          options.push({ key: 'group-' + String(index), value: key, label: proactiveLabel(item), target: item });
+        });
+        return options;
+      }
+
+      function stopProactiveTimer() {
+        if (proactiveTimer.current) {
+          clearTimeout(proactiveTimer.current);
+          proactiveTimer.current = null;
+        }
+      }
+
+      async function runProactiveSearch(query) {
+        const keyword = textOf(query).trim();
+        if (!keyword) {
+          stopProactiveTimer();
+          proactiveSeq.current += 1;
+          setProactiveSearch({ query: textOf(query), phase: 'idle', candidates: [], error: '' });
+          return;
+        }
+        const sequence = proactiveSeq.current + 1;
+        proactiveSeq.current = sequence;
+        const generation = proactiveGeneration.current;
+        setProactiveSearch({ query: textOf(query), phase: 'searching', candidates: [], error: '' });
+        try {
+          const payload = await postJson('contacts/search', { query: keyword });
+          if (proactiveGeneration.current !== generation || proactiveSeq.current !== sequence) return;
+          const candidates = Array.isArray(payload.candidates)
+            ? payload.candidates.filter(function (candidate) {
+                return candidate && typeof candidate === 'object';
+              })
+            : [];
+          setProactiveSearch({ query: textOf(query), phase: 'done', candidates: candidates, error: '' });
+        } catch (error) {
+          if (proactiveGeneration.current !== generation || proactiveSeq.current !== sequence) return;
+          setProactiveSearch({ query: textOf(query), phase: 'error', candidates: [], error: messageOf(error) });
+        }
+      }
+
+      function handleProactiveQueryChange(value) {
+        stopProactiveTimer();
+        proactiveSeq.current += 1;
+        const query = textOf(value);
+        setProactiveSearch({ query: query, phase: query.trim() ? 'typing' : 'idle', candidates: [], error: '' });
+        if (!query.trim()) return;
+        proactiveTimer.current = setTimeout(function () {
+          proactiveTimer.current = null;
+          runProactiveSearch(query);
+        }, 400);
+      }
+
+      function pickProactiveTarget(target) {
+        if (!target || typeof target !== 'object') return;
+        setProactiveTarget(target);
+        stopProactiveTimer();
+        proactiveSeq.current += 1;
+        proactiveGeneration.current += 1;
+        setProactiveSearch({ query: '', phase: 'idle', candidates: [], error: '' });
+      }
+
+      function pickProactiveCandidate(candidate) {
+        if (!candidate || typeof candidate !== 'object') return;
+        const item = {
+          kind: 'direct',
+          name: textOf(candidate.name).trim(),
+          openDingTalkId: textOf(candidate.openDingTalkId).trim(),
+          userId: textOf(candidate.userId).trim(),
+        };
+        if (!item.openDingTalkId && !item.userId) {
+          setProactiveSearch(function (previous) {
+            return Object.assign({}, previous, { phase: 'error', error: t('contactIdentityRequired') });
+          });
+          return;
+        }
+        pickProactiveTarget(item);
+      }
+
+      function clearProactiveTarget() {
+        setProactiveTarget(null);
+      }
+
+      async function sendProactive() {
+        if (busy !== null || !data) return;
+        const settings = proactiveSettings();
+        if (!settings.enabled) {
+          fail(new Error(t('proactiveDisabled')));
+          return;
+        }
+        const target = proactiveTarget;
+        if (!target) {
+          fail(new Error(t('proactiveNoTarget')));
+          return;
+        }
+        const text = proactiveText;
+        if (!text.trim()) {
+          fail(new Error(t('proactiveNoText')));
+          return;
+        }
+        const confirmName = textOf(target.name).trim() || proactiveLabel(target);
+        const confirmed =
+          typeof window === 'undefined' || typeof window.confirm !== 'function'
+            ? true
+            : window.confirm(t('proactiveConfirm', { name: confirmName }) + '\n\n' + text);
+        if (!confirmed) return;
+        const request =
+          target.kind === 'group'
+            ? {
+                kind: 'group',
+                name: textOf(target.name),
+                chatId: textOf(target.chatId),
+              }
+            : {
+                kind: 'direct',
+                name: textOf(target.name),
+                openDingTalkId: textOf(target.openDingTalkId),
+                userId: textOf(target.userId),
+              };
+        setBusy('proactive');
+        setActionError(null);
+        try {
+          await postJson('send', { target: request, text: text });
+          setToast({ kind: 'ok', text: t('proactiveSent') });
+          setLastSentTargetName(confirmName);
+          setProactiveText('');
+          await load('silent');
         } catch (error) {
           fail(error);
         } finally {
@@ -2318,6 +2648,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dws-label' }, t('statsTitle')),
             statChip(t('statDrafts'), stats.drafts),
             statChip(t('statSent'), stats.sent),
+            statChip(t('statProactive'), stats.proactive),
             statChip(t('statSkipped'), stats.skipped),
             statChip(t('statBlocked'), stats.blocked),
             statChip(t('statErrors'), stats.errors)
@@ -2587,6 +2918,9 @@ window.__ModuleLoader__.load({
         const renderRows = renderConfig.maxRows !== undefined ? renderConfig.maxRows : 10;
         const attachments = config.attachments && typeof config.attachments === 'object' ? config.attachments : {};
         const attachmentsEnabled = attachments.enabled === true;
+        const imagesConfig = config.images && typeof config.images === 'object' ? config.images : {};
+        const imagesEnabled = imagesConfig.enabled === true;
+        const imagesMaxCount = imagesConfig.maxCount !== undefined ? imagesConfig.maxCount : 2;
         const attachmentsCount = attachments.maxCount !== undefined ? attachments.maxCount : 2;
         const attachmentsMb =
           attachments.maxMb !== undefined
@@ -2776,6 +3110,52 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'dws-field' },
+              h('span', { className: 'dws-label' }, t('imagesTitle')),
+              h('span', { className: 'dws-hint' }, t('imagesHint'))
+            ),
+            h(
+              'label',
+              { className: 'dws-check', title: t('imagesEnabled') },
+              h('input', {
+                type: 'checkbox',
+                checked: imagesEnabled,
+                'aria-label': t('imagesEnabled'),
+                onChange: function (event) {
+                  setImageField('enabled', event.target.checked);
+                },
+              }),
+              h('span', null, t('imagesEnabled'))
+            ),
+            h(
+              'div',
+              { className: 'dws-grid' },
+              h(
+                'label',
+                { className: 'dws-field' },
+                h('span', { className: 'dws-label' }, t('imagesMaxCount')),
+                h('input', {
+                  className: 'dws-input',
+                  type: 'number',
+                  min: 0,
+                  max: 9,
+                  step: 1,
+                  disabled: !imagesEnabled,
+                  value: textOf(imagesMaxCount),
+                  'aria-label': t('imagesMaxCount'),
+                  onChange: function (event) {
+                    setImageField('maxCount', event.target.value);
+                  },
+                }),
+                h('span', { className: 'dws-hint' }, t('imagesCountHint'))
+              )
+            )
+          ),
+          h(
+            'div',
+            { className: 'dws-agent-box' },
+            h(
+              'div',
+              { className: 'dws-field' },
               h('span', { className: 'dws-label' }, t('renderTitle')),
               h('span', { className: 'dws-hint' }, t('renderHint'))
             ),
@@ -2842,7 +3222,7 @@ window.__ModuleLoader__.load({
             h(
               'label',
               { className: 'dws-field' },
-              h('span', { className: 'dws-label' }, t('pollLabel')),
+              h('span', { className: 'dws-label' }, t('pollLabel'), ' ', h('span', { className: 'dws-tag-deprecated' }, t('pollDeprecated'))),
               h('input', {
                 className: 'dws-input',
                 type: 'number',
@@ -3134,6 +3514,9 @@ window.__ModuleLoader__.load({
                   const itemKey = item.key !== null && item.key !== undefined ? String(item.key) : contact || String(index);
                   const sending = busy === 'confirm:' + itemKey + ':send';
                   const discarding = busy === 'confirm:' + itemKey + ':discard';
+                  const isEditing = editingDrafts[itemKey] !== undefined;
+                  const currentEditText = isEditing ? editingDrafts[itemKey] : textOf(item.text);
+
                   return h(
                     'div',
                     { key: 'pending-' + itemKey, className: 'dws-draft' },
@@ -3146,39 +3529,298 @@ window.__ModuleLoader__.load({
                         h('strong', null, contact || t('notAvailable')),
                         h('span', { className: 'dws-hint' }, ' · ' + t('draftAt', { time: formatTime(item.createdAt, lang) }))
                       ),
-                      h(
-                        'div',
-                        { className: 'dws-head-actions' },
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dws-btn dws-btn-small dws-btn-primary',
-                            disabled: busy !== null,
-                            onClick: function () {
-                              confirmDraft(item, 'send');
-                            },
-                          },
-                          sending ? t('sending') : t('send')
-                        ),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dws-btn dws-btn-small',
-                            disabled: busy !== null,
-                            onClick: function () {
-                              confirmDraft(item, 'discard');
-                            },
-                          },
-                          discarding ? t('discarding') : t('discard')
-                        )
-                      )
+                      !isEditing
+                        ? h(
+                            'div',
+                            { className: 'dws-head-actions' },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dws-btn dws-btn-small',
+                                disabled: busy !== null,
+                                onClick: function () {
+                                  setEditingDrafts(function (prev) {
+                                    return Object.assign({}, prev, { [itemKey]: textOf(item.text) });
+                                  });
+                                },
+                              },
+                              t('editDraft')
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dws-btn dws-btn-small dws-btn-primary',
+                                disabled: busy !== null,
+                                onClick: function () {
+                                  confirmDraft(item, 'send');
+                                },
+                              },
+                              sending ? t('sending') : t('send')
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dws-btn dws-btn-small',
+                                disabled: busy !== null,
+                                onClick: function () {
+                                  confirmDraft(item, 'discard');
+                                },
+                              },
+                              discarding ? t('discarding') : t('discard')
+                            )
+                          )
+                        : null
                     ),
-                    h('p', { className: 'dws-draft-text' }, textOf(item.text))
+                    isEditing
+                      ? h(
+                          'div',
+                          { className: 'dws-draft-edit-box' },
+                          h('textarea', {
+                            className: 'dws-input dws-textarea',
+                            rows: 4,
+                            value: currentEditText,
+                            disabled: busy !== null,
+                            onChange: function (event) {
+                              const val = event.target.value;
+                              setEditingDrafts(function (prev) {
+                                return Object.assign({}, prev, { [itemKey]: val });
+                              });
+                            },
+                          }),
+                          h(
+                            'div',
+                            { className: 'dws-head-actions' },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dws-btn dws-btn-small dws-btn-primary',
+                                disabled: busy !== null || !currentEditText.trim(),
+                                onClick: function () {
+                                  confirmDraft(item, 'send', currentEditText);
+                                },
+                              },
+                              sending ? t('sending') : t('saveAndSend')
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dws-btn dws-btn-small',
+                                disabled: busy !== null,
+                                onClick: function () {
+                                  setEditingDrafts(function (prev) {
+                                    const next = Object.assign({}, prev);
+                                    delete next[itemKey];
+                                    return next;
+                                  });
+                                },
+                              },
+                              t('cancelEdit')
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dws-btn dws-btn-small dws-btn-danger',
+                                disabled: busy !== null,
+                                onClick: function () {
+                                  confirmDraft(item, 'discard');
+                                },
+                              },
+                              discarding ? t('discarding') : t('discard')
+                            )
+                          )
+                        )
+                      : h('p', { className: 'dws-draft-text' }, textOf(item.text))
                   );
                 })
               )
+        );
+      }
+
+      function renderProactive() {
+        const settings = proactiveSettings();
+        const options = proactiveOptions();
+        const target = proactiveTarget;
+        const targetKey = proactiveKey(target);
+        // 搜索选中的收件人可能不在监听名单里：补一个当前项，让下拉仍能显示已选。
+        if (targetKey && !options.some(function (option) { return option.value === targetKey; })) {
+          options.push({ key: 'current', value: targetKey, label: proactiveLabel(target), target: target });
+        }
+        const selectOptions = [h('option', { key: 'proactive-none', value: '' }, t('proactivePickNone'))];
+        options.forEach(function (option) {
+          selectOptions.push(h('option', { key: option.key, value: option.value }, option.label));
+        });
+        const search = proactiveSearch;
+        const phase = typeof search.phase === 'string' ? search.phase : 'idle';
+        const candidates = Array.isArray(search.candidates) ? search.candidates : [];
+        const query = textOf(search.query);
+        const showMenu = phase === 'searching' || phase === 'done' || phase === 'error';
+        const busyNow = busy !== null;
+        const sending = busy === 'proactive';
+        const chars = proactiveText.length;
+        const hasText = proactiveText.trim().length > 0;
+        const canSend = settings.enabled && target !== null && hasText && !busyNow;
+        const menu = showMenu
+          ? h(
+              'div',
+              { className: 'dws-picker-menu', role: 'listbox' },
+              phase === 'searching'
+                ? h('div', { className: 'dws-picker-note' }, t('proactiveSearching'))
+                : phase === 'error'
+                  ? h('div', { className: 'dws-picker-error', role: 'alert' }, t('proactiveSearchError') + '：' + (textOf(search.error) || t('unknownError')))
+                  : candidates.length === 0
+                    ? h('div', { className: 'dws-picker-note' }, t('proactiveSearchEmpty'))
+                    : candidates.map(function (candidate, index) {
+                        const idText = textOf(candidate.openDingTalkId) || (candidate.userId ? 'userId: ' + textOf(candidate.userId) : '');
+                        return h(
+                          'button',
+                          {
+                            key: 'proactive-candidate-' + String(index),
+                            type: 'button',
+                            role: 'option',
+                            className: 'dws-picker-item',
+                            onClick: function () {
+                              pickProactiveCandidate(candidate);
+                            },
+                          },
+                          h('span', { className: 'dws-picker-item-name' }, textOf(candidate.name) || t('notAvailable')),
+                          idText ? h('span', { className: 'dws-picker-item-id dws-mono' }, idText) : null
+                        );
+                      })
+            )
+          : null;
+        return h(
+          'section',
+          { className: 'dws-card' },
+          h(
+            'div',
+            { className: 'dws-card-head' },
+            h(
+              'div',
+              { className: 'dws-head-text' },
+              h('h3', { className: 'dws-title' }, t('proactiveTitle')),
+              h('p', { className: 'dws-sub' }, t('proactiveHint'))
+            ),
+            null
+          ),
+          settings.enabled ? null : h('p', { className: 'dws-banner dws-banner-error', role: 'alert' }, t('proactiveDisabled')),
+          h(
+            'div',
+            { className: 'dws-field' },
+            h('span', { className: 'dws-label' }, t('proactivePickLabel')),
+            options.length > 0
+              ? h(
+                  'select',
+                  {
+                    className: 'dws-select',
+                    value: targetKey,
+                    'aria-label': t('proactivePickList'),
+                    onChange: function (event) {
+                      const value = textOf(event.target.value);
+                      if (!value) {
+                        clearProactiveTarget();
+                        return;
+                      }
+                      const match = options.find(function (option) {
+                        return option.value === value;
+                      });
+                      if (match) pickProactiveTarget(match.target);
+                    },
+                  },
+                  selectOptions
+                )
+              : h('p', { className: 'dws-empty' }, t('proactiveEmptyText')),
+            h(
+              'div',
+              { className: 'dws-picker' },
+              h(
+                'div',
+                { className: 'dws-picker-row' },
+                h('input', {
+                  className: 'dws-input',
+                  type: 'text',
+                  value: query,
+                  placeholder: t('proactiveSearchPlaceholder'),
+                  'aria-label': t('proactiveSearchPlaceholder'),
+                  autoComplete: 'off',
+                  onChange: function (event) {
+                    handleProactiveQueryChange(event.target.value);
+                  },
+                  onKeyDown: function (event) {
+                    if (event.key !== 'Enter') return;
+                    event.preventDefault();
+                    stopProactiveTimer();
+                    runProactiveSearch(query);
+                  },
+                }),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dws-btn',
+                    disabled: busyNow || phase === 'searching' || !query.trim(),
+                    onClick: function () {
+                      stopProactiveTimer();
+                      runProactiveSearch(query);
+                    },
+                  },
+                  phase === 'searching' ? t('proactiveSearching') : t('proactiveSearchBtn')
+                )
+              ),
+              menu
+            )
+          ),
+          target
+            ? h(
+                'div',
+                { className: 'dws-proactive-selected' },
+                h('span', { className: 'dws-proactive-selected-name' }, t('proactiveSelected', { name: proactiveLabel(target) })),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dws-btn dws-btn-small',
+                    disabled: busyNow,
+                    onClick: clearProactiveTarget,
+                  },
+                  t('proactiveClear')
+                )
+              )
+            : null,
+          h(
+            'label',
+            { className: 'dws-field' },
+            h('textarea', {
+              className: 'dws-input dws-textarea',
+              rows: 4,
+              maxLength: settings.maxChars,
+              value: proactiveText,
+              placeholder: t('proactiveTextPlaceholder'),
+              'aria-label': t('proactiveTitle'),
+              disabled: sending,
+              onChange: function (event) {
+                setProactiveText(event.target.value);
+              },
+            }),
+            h('span', { className: 'dws-hint' }, t('proactiveChars', { count: String(chars), max: String(settings.maxChars) }))
+          ),
+          h(
+            'div',
+            { className: 'dws-row' },
+            h(
+              'button',
+              { type: 'button', className: 'dws-btn dws-btn-primary', disabled: !canSend, onClick: sendProactive },
+              sending ? t('proactiveSending') : t('proactiveSend')
+            ),
+            !target ? h('span', { className: 'dws-hint' }, t('proactiveNoTarget')) : null,
+            target && !hasText ? h('span', { className: 'dws-hint' }, t('proactiveNoText')) : null,
+            lastSentTargetName ? h('span', { className: 'dws-proactive-sent-hint' }, '✓ ' + t('recentSentHint', { name: lastSentTargetName })) : null
+          )
         );
       }
 
@@ -3331,19 +3973,53 @@ window.__ModuleLoader__.load({
         );
       }
 
+      function renderTabs() {
+        const pendingCount = Array.isArray(data.pendingConfirm) ? data.pendingConfirm.length : 0;
+        return h(
+          'nav',
+          { className: 'dws-tabs' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: activeTab === 'dashboard' ? 'dws-tab-btn dws-tab-btn-active' : 'dws-tab-btn',
+              onClick: function () {
+                setActiveTab('dashboard');
+              },
+            },
+            t('tabDashboard'),
+            pendingCount > 0 ? h('span', { className: 'dws-tab-badge' }, String(pendingCount)) : null
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: activeTab === 'config' ? 'dws-tab-btn dws-tab-btn-active' : 'dws-tab-btn',
+              onClick: function () {
+                setActiveTab('config');
+              },
+            },
+            t('tabConfig'),
+            dirty ? h('span', { className: 'dws-tab-dot' }) : null
+          )
+        );
+      }
+
       return h(
         'div',
         { className: 'dws-root' },
         styleNode,
         pageHead,
+        renderTabs(),
         actionError ? h('p', { className: 'dws-banner dws-banner-error', role: 'alert' }, actionError) : null,
-        renderStatus(),
-        renderContacts(),
-        renderTestReply(),
-        renderBehavior(),
-        renderPendingDrafts(),
-        renderRecentDrafts(),
-        renderAudit(),
+        activeTab === 'dashboard' ? renderStatus() : null,
+        activeTab === 'dashboard' ? renderPendingDrafts() : null,
+        activeTab === 'dashboard' ? renderProactive() : null,
+        activeTab === 'dashboard' ? renderRecentDrafts() : null,
+        activeTab === 'dashboard' ? renderAudit() : null,
+        activeTab === 'config' ? renderContacts() : null,
+        activeTab === 'config' ? renderBehavior() : null,
+        activeTab === 'config' ? renderTestReply() : null,
         dirty ? renderSaveBar() : null,
         toast
           ? h(

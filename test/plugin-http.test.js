@@ -87,14 +87,15 @@ test('apply() 注册设置命名空间、自动页策略与 HTTP 路由', () => 
     '/dsh-dingtalk-self/api/contacts/search',
     '/dsh-dingtalk-self/api/cycle',
     '/dsh-dingtalk-self/api/models',
-    '/dsh-dingtalk-self/api/test-reply'
+    '/dsh-dingtalk-self/api/test-reply',
+    '/dsh-dingtalk-self/api/send'
   ]);
   assert.ok(routes.every((r) => r.kind === 'exact'), 'exact 路由：prefix 在本宿主不匹配子路径');
   assert.deepEqual(calls.map((c) => c[0]), ['register', 'configure']);
   assert.equal(calls[0][1], 'dingtalk-self');
   assert.deepEqual(calls[1][1], { auto: true });
   assert.deepEqual(tools.map((t) => t.name), [
-    'dingtalk_self_status', 'dingtalk_self_confirm', 'dingtalk_self_pause', 'dingtalk_self_config'
+    'dingtalk_self_status', 'dingtalk_self_confirm', 'dingtalk_self_send', 'dingtalk_self_pause', 'dingtalk_self_config'
   ]);
 });
 

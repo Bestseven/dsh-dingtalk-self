@@ -101,9 +101,11 @@ test('prompt 带上对方姓名、消息与 persona', () => {
   assert.match(prompt, /这个月费用多少/);
   assert.match(prompt, /像本人在手机上随手回/);
   assert.match(prompt, /SKIP/);
-  assert.match(prompt, /禁止/);
-  assert.match(prompt, /查不到/);
+  assert.match(prompt, /答不了怎么办/);
+  assert.match(prompt, /这个我确认下再回你/);
   assert.match(prompt, /只有这一次回复机会/);
+  assert.doesNotMatch(prompt, /\[\[ESCALATE/, '兜底不再输出内控标记');
+  assert.doesNotMatch(prompt, /禁止/, '不再用"禁止"式硬约束，改为给出人话兜底');
 });
 
 test('模型/凭据错误：从 turn_end 的 reason 里取出真实原因，而不是「没有返回文本」', async () => {
@@ -222,4 +224,62 @@ test('overlay 关掉标题模型并按首行字节数精确截断', async () => 
   // 没给 titleBytes 时不应出现标题补丁
   const plain = buildModelOverlay({ provider: 'magpie', model: 'm' });
   assert.doesNotMatch(plain, /session-title-llm/);
+});
+
+test('纯图片消息不再 SKIP：带着「图没拿到」进 prompt，mediaId 不外泄', async () => {
+  const cli = fakeCli('#!/bin/sh\ncat\n');
+  const agent = createHeadlessAgent({ dshPath: cli });
+  for (const deep of [false, true]) {
+    for (const image of [
+      { text: '[图片消息](mediaId=$sample)' },
+      { text: '图片说明', messageType: 'image' },
+      { text: '[图片]' }
+    ]) {
+      const res = await agent.generate({ contact, messages: [image], sessionId: 'session-existing', deep });
+      assert.equal(res.ok, true);
+      assert.doesNotMatch(res.reply, /\$sample|\[图片消息\]/);
+      assert.match(res.reply, /本轮图片/);
+      assert.match(res.reply, /read_image/);
+    }
+  }
+  // 没有任何文字也没有图片的批次依然不启动 CLI
+  assert.deepEqual(await agent.generate({ contact, messages: [] }), { ok: true, reply: 'SKIP', sessionId: '' });
+});
+
+test('图片落盘后 prompt 给出本机路径，并按图回答', async () => {
+  const cli = fakeCli('#!/bin/sh\ncat\n');
+  const agent = createHeadlessAgent({ dshPath: cli });
+  const res = await agent.generate({ contact, sessionId: 'session-existing', messages: [
+    { text: '', images: [{ mediaId: '$a', localPath: '/tmp/dsh-media/a.png' }], senderName: '张三' }
+  ] });
+  assert.equal(res.ok, true);
+  assert.match(res.reply, /本轮图片（共 1 张/);
+  assert.match(res.reply, /\/tmp\/dsh-media\/a\.png/);
+  assert.doesNotMatch(res.reply, /\$a/);
+  assert.equal(buildPrompt({ contact, messages: [{ text: '', images: [{ localPath: '/tmp/x.png' }] }] }).split('\n')[0],
+    '【钉钉代答·张三】发来一张图片');
+});
+
+test('图文混合：文字照旧，图片按「没拿到」如实说明，不泄露 mediaId', async () => {
+  const cli = fakeCli('#!/bin/sh\ncat\n');
+  const agent = createHeadlessAgent({ dshPath: cli });
+  const res = await agent.generate({ contact, sessionId: 'session-existing', messages: [
+    { text: '[图片消息](mediaId=$sample)' },
+    { text: '只回答文字问题\n[图片消息](mediaId=$inline)' }
+  ] });
+  assert.equal(res.ok, true);
+  assert.match(res.reply, /只回答文字问题/);
+  assert.doesNotMatch(res.reply, /\$sample|\$inline|\[图片消息\]/);
+  assert.match(res.reply, /没拿到|没下载/);
+  assert.match(res.reply, /read_image 报错/);
+});
+
+test('直接构造 prompt 也不泄露图片 mediaId', () => {
+  const prompt = buildPrompt({ contact, messages: [
+    { text: '[图片消息](mediaId=$sample)' },
+    { text: '正常文字' }
+  ] });
+  assert.match(prompt, /正常文字/);
+  assert.doesNotMatch(prompt, /\$sample/);
+  assert.equal(prompt.split('\n')[0], '【钉钉代答·张三】正常文字');
 });

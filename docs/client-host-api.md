@@ -289,6 +289,114 @@
 2. 还没有联系人 → `ok:false`（模拟要用第一条联系人绑定的工作区）。
 3. 每次模拟新建会话（不复用联系人的真实会话），所以不会污染真实对话上下文。
 
+### 3.10 `POST /dsh-dingtalk-self/api/send`
+
+主动发送：以本人身份给同事或群发一条消息（不经过代答生成，**真实发出、不可撤回**）。
+设置页「主动发送」卡片与工具 `dingtalk_self_send` 共用后端通道；页面路径固定 `via=page`，
+不接受客户端指定 `via=tool`（`tool` 才会过出站护栏）。
+
+请求：
+
+```jsonc
+{
+  "target": {                     // 与 to 二选一
+    "kind": "direct",             // direct | group（仅用于展示；实际以 ID 为准）
+    "name": "张三",                // 展示/审计用
+    "openDingTalkId": "xxx",      // direct：openDingTalkId / userId 至少一个
+    "userId": "u_xxx",
+    "chatId": ""                  // group：必填 openConversationId
+  },
+  "text": "消息正文",              // 必填，1..config.proactive.maxChars（默认 2000，硬顶 8000）
+  "aiTag": false                  // 可选：是否带「AI 发送」角标，默认取 config.proactive.aiTag
+}
+```
+
+请求体上限 256 KiB；`text` 首尾空白会被去掉。
+
+响应：
+
+```jsonc
+// 成功
+{ "ok": true, "sent": true, "contact": "张三", "kind": "direct", "chars": 12,
+  "guard": { "level": "mark", "hits": [] } }
+
+// 业务失败（HTTP 200，前端原样展示）
+{ "ok": false, "error": "请先写消息内容" }
+{ "ok": false, "error": "已急停：所有钉钉出站（含主动发送）都已暂停" }
+{ "ok": false, "error": "主动发送已关闭（配置 proactive.enabled=false）" }
+{ "ok": false, "error": "消息超过 2000 字上限（当前 2300 字）" }
+{ "ok": false, "error": "「王五」不在代答名单里；要给名单外的人发消息，先把 TA 加进设置页的名单，或在设置里打开 proactive.allowOutsideRoster" }
+{ "ok": false, "error": "主动发送已达频控上限（20 条/小时），稍后再试或改配置 proactive.maxPerHour" }
+{ "ok": false, "error": "120 秒内已给「张三」发过相同内容，疑似重复，已拦下" }
+{ "ok": false, "error": "独立 runner 未运行：launchctl kickstart -k com.pkfare.dsh-dingtalk-runner" }
+```
+
+规则：
+
+1. **急停优先**：`paused` 为真时直接拒绝（两路共用同一个急停开关，不写审计、不发任何请求）。
+   `config.proactive.enabled === false` 同样拒绝；字数超 `maxChars` → 拒绝（不截断）。
+2. 收件人校验：`target.chatId` 或 `target.openDingTalkId` 或 `target.userId` 至少一个，否则拒绝；
+   也可以只传 `to`（姓名/群名）。**单聊必须在代答名单里**（`config.contacts` 按 ID，其次按姓名）：
+   `proactive.allowOutsideRoster=false`（默认）时，名单外的姓名不会再去搜通讯录，名单外的 ID 直接拒绝；
+   群按 `chatId` 放行，不受名单限制。
+3. 真正的发送与 `state.json` 写入都在 **runner**（唯一写者）：宿主 `handleSend` 转发到
+   `127.0.0.1:39217/send`；runner 不可用时报 runner 未运行，不会退回宿主直发。
+4. 频控与防重：`proactive.maxPerHour`（默认 20，硬顶 200，按成功发送计）；同一收件人 + 同一正文在
+   `proactive.dedupeSeconds`（默认 120，0 关闭）内只发一次。调用方也可传 `idempotencyKey`
+   （会转给 `dws --idempotency-key`，并按该 key 参与防重）。
+5. 每次发送写审计 `action: "proactive"`（`via`、正文、`chars`、`guard:{level,hits}`），成功 `stats.proactive` +1；
+   失败 `stats.proactiveErrors` +1 并写 `action: "error", stage: "proactive"`；
+   被名单/护栏/防重拦下写 `action: "blocked", stage: "proactive"`（`via: "roster"|"strict"|"mark"|"dedupe"`）
+   并 `stats.proactiveBlocked` +1。
+6. 出站护栏分三档（`guardLevelFor(via, …)`）：`tool` → **strict**（命中代码/路径/内网地址即改写，禁用词整条拦下）；
+   `page`/`pulse` → **mark**（一个字符都不改，只回传命中项，供面板提示人自己决定）；
+   `proactive.guard=false` 或 `config.guard.enabled=false` → **off**。
+
+### 3.11 `GET /dsh-dingtalk-self/api/outbound`
+
+统一出站台账（v0.14 起）。四条出站入口（代答确认 / 主动发送·agent / 主动发送·人 / Pulse 聊天收件箱）
+都经 `lib/core/outbound.js` 的 `deliver()`，**成败都写一条**，这里按时间倒序读出来。
+
+查询参数：`since`（ISO 时间或毫秒，可选）、`limit`（1..500，默认 50）。
+
+响应：
+
+```jsonc
+{
+  "ok": true,
+  "entries": [
+    {
+      "ts": "2026-12-08T09:33:48.312Z",
+      "intent": "proactive",              // reply | proactive
+      "via": "tool",                      // auto | confirm | tool | page | pulse
+      "contact": "张三",                   // 展示名（群是「群「x」」）
+      "kind": "direct",                   // direct | group
+      "target": { "openDingTalkId": "odt_x", "kind": "direct" },  // 对账用，可能缺省
+      "chars": 42,
+      "preview": "下午三点在 3 楼会议室…",   // 前 80 字，压成单行
+      "guard": { "level": "strict", "hits": ["path"] },
+      "ok": true,
+      "messageId": "msgxxx=="             // 成功后从 dws 回包挖出来的，可回钉钉核对
+    },
+    {
+      "ts": "2026-12-08T09:40:00.000Z",
+      "intent": "proactive", "via": "pulse", "contact": "群「值班」", "kind": "group",
+      "chars": 6, "preview": "台账链路自检", "ok": false,
+      "error": "openConversationId错误，请确定传入的是否是openConversationId"
+    }
+  ],
+  "stats": { "outbound": 2, "outboundErrors": 1, "sent": 10, "proactive": 29, "proactiveErrors": 0 }
+}
+```
+
+规则：
+
+1. 台账**只记 80 字预览**，不存全文；全文在钉钉侧，用 `messageId` / `target` 去核对。
+2. 保留最近 500 条（`OUTBOUND_KEEP`），`mergeOutbound` 在写盘前合并，避免补扫快照覆盖。
+3. `stats.outbound` / `stats.outboundErrors` 是全量计数；`sent` / `proactive` 是历史遗留的按意图计数。
+4. runner 直连同一份数据：`GET http://127.0.0.1:39217/outbound?since=&limit=`（不经过宿主，改了 runner 立即可用）。
+5. 对账脚本：`node scripts/reconcile-outbound.mjs --hours 24`（`--list` 只看台账、不调钉钉）。
+
 ---
 
 ## 4. 客户端半边约束
@@ -327,5 +435,7 @@
    （宿主轮询与会话隔离都按人走，一人一个上下文）。
 3. **行为设置**：总开关、模式（草稿/确认/自动）、轮询间隔、静默时段（开关 + 起止）、每小时上限、回复字数上限。
 4. **待确认草稿**：每条 `发送` / `丢弃`。
-5. **最近审计**：最近 10 条，时间 + 说明。
-6. **保存**：脏态时出现，`保存`/`撤销`，保存后 toast 提示 + 重新拉 state。
+5. **主动发送**：选名单内联系人或群 / 搜索通讯录选人 → 写正文 → `window.confirm` 二次确认 → `POST /send`；
+   成功后 toast + 清空正文 + 重新拉 state。`config.proactive.enabled=false` 时整块禁用并说明原因。
+6. **最近审计**：最近 10 条，时间 + 说明。
+7. **保存**：脏态时出现，`保存`/`撤销`，保存后 toast 提示 + 重新拉 state。

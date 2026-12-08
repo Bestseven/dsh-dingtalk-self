@@ -35,6 +35,14 @@ import { advanceHealth, cycleFailed, emptyHealth } from '../lib/core/health.js';
 import { notifyHealth, showNotification } from '../lib/core/notify.js';
 import { renderToPng } from '../lib/core/render.js';
 import { readCredentialEnv } from '../lib/core/credentials.js';
+import { proactiveLimits, sendProactive } from '../lib/core/proactive.js';
+import { guardLevelFor, isInRoster, noteSend, sendBudget } from '../lib/core/proactive.js';
+import { guardReply } from '../lib/core/guard.js';
+import { deliver, recentOutbound } from '../lib/core/outbound.js';
+import {
+  chatTargetKey, formatChatHistory, normalizeChatTarget, readIncomingChat, rememberChatMessage, searchChatDirectory,
+} from '../lib/core/chat-inbox.js';
+import { cleanupMedia, prepareImageMessages } from '../lib/core/media.js';
 import { withDefaults } from '../lib/settings.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -158,6 +166,22 @@ function buildAdapters(cfg, runtime) {
       if (contact.chatId) return dws.listMentions(contact, opts);
       return dws.listMessages(contact, opts);
     },
+    /**
+     * 入站图片落盘：pipeline 已经把图片线索（mediaId）挑出来，
+     * 这里换成本机路径交给生成器（mediaId 不进 prompt）。
+     */
+    async prepareImages(messages, contact) {
+      const cfgImages = cfg.images || {};
+      if (cfgImages.enabled !== true) return messages;
+      return prepareImageMessages(messages, {
+        download: (args) => dws.downloadMedia(args),
+        dir: path.join(DIR, 'media'),
+        chatId: contact?.chatId || '',
+        maxCount: cfgImages.maxCount ?? 2,
+        maxBytes: cfgImages.maxBytes ?? 10 * 1024 * 1024,
+        keepDays: cfgImages.keepDays ?? 1
+      });
+    },
     async generate({ contact, messages, sessionId }) {
       const agent = agentFor(contact, cfg, runtime);
       const deep = deepKeys.has(contactKey(contact));
@@ -168,8 +192,18 @@ function buildAdapters(cfg, runtime) {
       }
       return first;
     },
-    async send(contact, text, idempotencyKey) {
-      return dws.sendMessage(contact, text, { aiTag: false, idempotencyKey });
+    async send(contact, text, idempotencyKey, via = 'auto') {
+      // 代答的两条发送路径（auto 直发 / confirm 人工确认）也走统一台账。
+      return deliver({
+        store,
+        intent: 'reply',
+        via,
+        contact: contact?.name || contact?.groupName || '未知收件人',
+        kind: contact?.chatId ? 'group' : 'direct',
+        target: contact,
+        text,
+        send: () => dws.sendMessage(contact, text, { aiTag: false, idempotencyKey })
+      });
     },
     async sendFile(contact, filePath, idempotencyKey) {
       return dws.sendFile(contact, filePath, { aiTag: false, idempotencyKey });
@@ -228,6 +262,34 @@ async function buildAdhocGroup(cfg, chatId) {
   return { name: `群「${name}」`, groupName: name, chatId: id, workspaceId, autoReply: false };
 }
 
+/**
+ * 确认/丢弃/深挖的目标解析：先认名单，再认 state 里已经生成的草稿。
+ * groupScope=all 时名单外的群只存在于草稿里，chatId 也不在配置里：
+ * 新草稿直接带 chatId，旧草稿没存就按群名回查一次。
+ */
+async function resolveDraftTarget(cfg, contact, entry) {
+  const named = (cfg.contacts || []).find((c) => c.name === contact)
+    || groupTargets(cfg).find((g) => g.name === contact || g.groupName === contact);
+  if (named) return { target: named, key: contactKey(named), adhoc: false };
+  if (!entry) return null;
+  const name = String(entry.contact || contact);
+  const groupName = String(entry.groupName || name.replace(/^群「/, '').replace(/」$/, ''));
+  const target = {
+    name,
+    groupName,
+    chatId: String(entry.chatId || ''),
+    workspaceId: '',
+    autoReply: false
+  };
+  if (!target.chatId && groupName) {
+    const res = await dwsFor().resolveGroup(groupName).catch(() => null);
+    const list = res?.ok ? res.candidates || [] : [];
+    const hit = list.find((g) => String(g.name || '') === groupName) || (list.length === 1 ? list[0] : null);
+    if (hit?.chatId) target.chatId = hit.chatId;
+  }
+  return { target, key: String(entry.key || contactKey(target)), adhoc: true };
+}
+
 /** 跑一轮；only 用于订阅事件只跑命中的那个会话。 */
 async function runOneCycle(reason = 'auto', only = null) {
   if (running) return { ok: false, error: '上一轮还在跑' };
@@ -277,6 +339,11 @@ async function runOneCycle(reason = 'auto', only = null) {
       skippedReason: null, contacts: 0, fetched: 0, fresh: 0,
       drafts: [], confirms: [], sent: [], blocked: [], deferred: [], skipped: [], errors: []
     });
+    // 每轮顺手清掉过期的入站图片（没有新图时 prepareImages 不会被调用，不能只靠它清）
+    try {
+      cleanupMedia(path.join(DIR, 'media'), { keepDays: cfg.images?.keepDays ?? 1 });
+    } catch { /* 清理失败不影响本轮 */ }
+
     // 群事件只跑群：别把整份私聊名单也拉一遍，也别让"名单为空"污染 skippedReason
     const summary = contacts.length > 0
       ? await runCycle({ config: { ...cfg, contacts }, state, store, adapters, now, logger })
@@ -405,6 +472,18 @@ function scheduleStreamRun(target, attempts = 0) {
   streamTimers.set(key, timer);
 }
 
+async function recordInboxEvent(event, cfg) {
+  if (cfg.chatInboxEnabled !== true || !cfg.enabled || store.isPaused()) return;
+  const message = readIncomingChat(event, cfg);
+  if (!message) return;
+  if (message.target.kind === 'group') {
+    const id = message.target.chatId;
+    message.target.name = groupTargets(cfg).find((group) => group.chatId === id)?.groupName
+      || await resolveGroupTitle(id) || `群聊 · ${id.slice(-6)}`;
+  }
+  if (!store.isPaused()) rememberChatMessage(store, message);
+}
+
 function startStream() {
   const cfg = cfgNow();
   if (cfg.streamEnabled === false) {
@@ -441,12 +520,13 @@ function startStream() {
       }
     },
     onEvent: ({ kind, hints, raw }) => {
+      const cfg = cfgNow();
+      void recordInboxEvent({ kind, raw }, cfg).catch((err) => warn('[inbox] 记录入站失败', err));
       const target = matchStreamTarget(hints, kind);
       if (target) {
         log(`[stream] ${kind} → ${target.type}:${target.key} (conv=${hints.conversationId || '-'} sender=${hints.senderId || '-'})`);
       } else if (hints.conversationId || hints.senderId) {
-        // 解析成功但不在监控名单里（机器人通知、非名单联系人）：忽略，不触发全量兜底
-        log(`[stream-skip] ${kind} 不在监控名单 conv=${hints.conversationId || '-'} sender=${hints.senderId || '-'}`);
+        // AI 代答名单只影响生成，不影响 Pulse 记录这条来信。
         return;
       } else {
         // 连字段都认不出：打原始事件，同时跑一次全量兜底
@@ -589,7 +669,7 @@ async function discoverAllGroupMentions(reason = 'discover') {
   if (failed === 0) latest.lastGroupFetchAt = now;
   store.save(latest);
   if (failed > 0) scheduleGroupDiscovery(60_000);
-  return { ok: failed === 0, groups: chatIds.length, failed };
+  return { ok: failed === 0, groups: byChat.size, failed };
 }
 
 function scheduleGroupDiscovery(delayMs = 1_500) {
@@ -668,6 +748,135 @@ function readBody(req) {
   });
 }
 
+let inboxIdentity = null;
+let inboxIdentityAt = 0;
+const sendingChat = new Set();
+
+async function inboxSelfIds(dws, cfg) {
+  if (Date.now() - inboxIdentityAt > 300_000 || !inboxIdentity) {
+    const identity = await dws.whoAmI();
+    if (identity.ok) {
+      inboxIdentity = identity.user;
+      inboxIdentityAt = Date.now();
+    }
+  }
+  return [cfg.selfUserId, inboxIdentity?.openDingTalkId, inboxIdentity?.userId];
+}
+
+async function handleInboxApi(route, req, res) {
+  const host = req.headers.host || '';
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '请使用 POST' });
+  if (!/^(127\.0\.0\.1|localhost)(?::\d+)?$/i.test(host) || req.headers.origin || req.headers['sec-fetch-site'] === 'cross-site') {
+    return sendJson(res, 403, { ok: false, error: '此接口仅供本机 Pulse 使用' });
+  }
+  if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    return sendJson(res, 415, { ok: false, error: '请提交 JSON' });
+  }
+  const cfg = cfgNow();
+  const body = await readBody(req);
+  const respond = (status, value) => sendJson(res, status, value);
+  if (cfg.chatInboxEnabled !== true) return respond(503, { ok: false, error: 'Pulse 聊天收件箱未开启' });
+  const dws = dwsFor();
+
+  if (route === '/chat/search') {
+    const query = typeof body?.query === 'string' ? body.query.trim() : '';
+    if (!query || query.length > 64 || !['direct', 'group'].includes(body?.kind)) {
+      return respond(400, { ok: false, error: '请输入 1–64 个字的联系人或群名' });
+    }
+    const result = await searchChatDirectory(dws, store.load(), query, body.kind);
+    return respond(result.ok ? 200 : 502, result);
+  }
+
+  const target = normalizeChatTarget(body?.target);
+  if (!target) return respond(400, { ok: false, error: '请从搜索结果选择收件人' });
+  if (route === '/chat/history') {
+    const [found, selfIds] = await Promise.all([dws.listMessages(target, { limit: 30 }), inboxSelfIds(dws, cfg)]);
+    if (!found.ok) return respond(502, { ok: false, error: '读取钉钉会话失败；已收到的消息仍然可见' });
+    return respond(200, { ok: true, messages: formatChatHistory(found.messages, target, selfIds, cfg.timeZone), partial: found.partial });
+  }
+
+  const text = typeof body?.text === 'string' ? body.text.trim() : '';
+  const requestId = typeof body?.requestId === 'string' ? body.requestId : '';
+  const limits = proactiveLimits(cfg);
+  if (!limits.enabled) return respond(403, { ok: false, error: '主动发送已关闭' });
+  if (!text || text.length > limits.maxChars || !/^[a-f0-9-]{36}$/i.test(requestId)) {
+    return respond(400, { ok: false, error: `请填写 1–${limits.maxChars} 字的正文并确认收件人` });
+  }
+
+  // v0.13：这条通道也是出站口子（Pulse 能点、agent 也能 curl），与主动发送共用同一套门禁。
+  if (store.isPaused()) {
+    return respond(423, { ok: false, error: '已急停：所有钉钉出站（含主动发送）都已暂停' });
+  }
+  if (target.kind === 'direct' && !limits.allowOutsideRoster && !isInRoster(cfg, target)) {
+    return respond(403, {
+      ok: false,
+      error: `「${target.name}」不在代答名单里；请先把 TA 加入代答名单，或在设置里打开 proactive.allowOutsideRoster`
+    });
+  }
+  const budget = sendBudget(store, cfg);
+  if (!budget.ok) return respond(429, { ok: false, error: budget.error });
+  const guardLevel = guardLevelFor('pulse', limits, cfg);
+  let bodyText = text;
+  let guardHits = [];
+  if (guardLevel !== 'off') {
+    const guarded = guardReply(text, { ...cfg.guard, maxChars: limits.maxChars, mode: guardLevel });
+    if (!guarded.ok) {
+      return respond(400, { ok: false, error: `出站护栏拦下了这条消息：${guarded.reason}` });
+    }
+    bodyText = guarded.text;
+    guardHits = guarded.hits || [];
+  }
+
+  const localId = `pulse:${requestId}`;
+  const previous = (store.load().chatInbox || []).find((message) => message.requestId === requestId);
+  if (previous) return chatTargetKey(previous.target) === chatTargetKey(target) && previous.text === text
+    ? respond(200, { ok: true, message: previous }) : respond(409, { ok: false, error: '该发送请求已使用' });
+  if (sendingChat.has(requestId)) return respond(409, { ok: false, unknown: true, error: '这条消息仍在等待钉钉回执' });
+
+  sendingChat.add(requestId);
+  try {
+    const sent = await deliver({
+      store,
+      intent: 'proactive',
+      via: 'pulse',
+      contact: target.name,
+      kind: target.kind,
+      target,
+      text: bodyText,
+      guard: { level: guardLevel, hits: guardHits },
+      send: () => dws.sendChatText(target, bodyText, localId),
+      mutate: (state) => noteSend(state, {
+        ts: Date.now(), key: `pulse:${requestId}`, contact: target.name, via: 'pulse-chat'
+      })
+    });
+    if (!sent.ok) {
+      const knownFailure = sent.error?.notSent === true;
+      warn(`[inbox] 发送${knownFailure ? '被拒绝' : '未能确认'} request=${requestId} code=${sent.error?.code ?? 'unknown'}`);
+      return respond(502, { ok: false, unknown: !knownFailure,
+        error: knownFailure ? sent.error.message : '无法确认这条消息是否送达，请先到钉钉核对，不要重复发送' });
+    }
+    const receipt = sent.json?.receipt || sent.json?.result || sent.json;
+    const deliveredId = receipt?.openMessageId || receipt?.open_message_id || receipt?.messageId || receipt?.message_id;
+    const message = { id: deliveredId || localId, requestId, target, text: bodyText, direction: 'out', atMs: Date.now() };
+    const state = store.load();
+    (state.chatInbox ||= []).push(message);
+    state.stats.proactive = (state.stats.proactive || 0) + 1;
+    store.audit(state, {
+      contact: target.name,
+      action: 'proactive',
+      stage: 'pulse-chat',
+      via: 'pulse',
+      reply: bodyText,
+      chars: bodyText.length,
+      guard: { level: guardLevel, hits: guardHits }
+    });
+    store.save(state);
+    return respond(200, { ok: true, message });
+  } finally {
+    sendingChat.delete(requestId);
+  }
+}
+
 function startHttp() {
   const server = http.createServer(async (req, res) => {
     const url = (req.url || '').split('?')[0];
@@ -678,8 +887,37 @@ function startHttp() {
         version: VERSION,
         startedAt,
         stream: streamState,
+        chatInboxEnabled: cfgNow().chatInboxEnabled === true,
         lastCycle: store.load().lastCycle || null
       });
+    }
+    // 统一出站台账（runner 是 state 的唯一写者，直接读内存目录：Pulse / 排查脚本都打这里）
+    if (req.method === 'GET' && url === '/outbound') {
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const state = store.load();
+      return sendJson(res, 200, {
+        ok: true,
+        entries: recentOutbound(state, {
+          since: urlObj.searchParams.get('since') || 0,
+          limit: Number(urlObj.searchParams.get('limit') || 50)
+        }),
+        stats: {
+          outbound: Number(state.stats?.outbound) || 0,
+          outboundErrors: Number(state.stats?.outboundErrors) || 0,
+          sent: Number(state.stats?.sent) || 0,
+          proactive: Number(state.stats?.proactive) || 0,
+          proactiveErrors: Number(state.stats?.proactiveErrors) || 0
+        }
+      });
+    }
+    if (['/chat/search', '/chat/history', '/chat/send'].includes(url)) {
+      try { return await handleInboxApi(url, req, res); }
+      catch (err) {
+        warn('[inbox] 请求执行失败', err);
+        const sending = url === '/chat/send';
+        return sendJson(res, 500, { ok: false, unknown: sending,
+          error: sending ? '无法确认发送结果，请先在钉钉核对' : '钉钉服务暂时不可用' });
+      }
     }
     if (req.method === 'POST' && url === '/confirm') {
       const body = await readBody(req);
@@ -688,13 +926,12 @@ function startHttp() {
       const text = typeof body.text === 'string' ? body.text : undefined;
       if (!contact) return sendJson(res, 400, { ok: false, error: '缺少 contact' });
       const cfg = cfgNow();
-      const target =
-        (cfg.contacts || []).find((c) => c.name === contact) ||
-        groupTargets(cfg).find((g) => g.name === contact || g.groupName === contact);
-      if (!target) return sendJson(res, 404, { ok: false, error: `没找到联系人/群：${contact}` });
-
-      const key = contactKey(target);
       const state = store.load();
+      const entry = Object.values(state.confirm || {}).find((e) => String(e?.contact || '') === contact);
+      const resolved = await resolveDraftTarget(cfg, contact, entry);
+      if (!resolved) return sendJson(res, 404, { ok: false, error: `没找到联系人/群：${contact}` });
+
+      const { target, key } = resolved;
       try {
         let result;
         if (action === 'send') {
@@ -710,18 +947,32 @@ function startHttp() {
         return sendJson(res, 500, { ok: false, error: err.message });
       }
     }
+    if (req.method === 'POST' && url === '/send') {
+      // 主动发送：设置页「主动发送」卡片 / agent 工具 dingtalk_self_send 都打这里。
+      // 发送与 state 写入都在本进程，保持「state.json 唯一写者」不变。
+      const body = await readBody(req);
+      const cfg = cfgNow();
+      try {
+        const result = await sendProactive({ config: cfg, dws: dwsFor(), store, payload: body });
+        return sendJson(res, 200, result);
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message });
+      }
+    }
     if (req.method === 'POST' && url === '/escalate') {
       const body = await readBody(req);
       const contactName = String(body.contact || '');
       const cfg = cfgNow();
       const state = store.load();
-      const target =
-        (cfg.contacts || []).find((c) => c.name === contactName) ||
-        groupTargets(cfg).find((g) => g.name === contactName || g.groupName === contactName);
-      if (!target) return sendJson(res, 404, { ok: false, error: `没找到联系人/群：${contactName}` });
-      const key = contactKey(target);
+      const escEntry = Object.values(state.escalations || {}).find((e) => String(e?.contact || '') === contactName);
+      const resolved = await resolveDraftTarget(cfg, contactName, escEntry);
+      if (!resolved) return sendJson(res, 404, { ok: false, error: `没找到联系人/群：${contactName}` });
+      const { target, key, adhoc } = resolved;
       const esc = (state.escalations || {})[key];
       if (!esc) return sendJson(res, 400, { ok: false, error: '没有待授权的深挖项' });
+      if (adhoc && !target.chatId) {
+        return sendJson(res, 400, { ok: false, error: '名单外的群解析不到会话 ID，无法继续深挖' });
+      }
 
       // 把原消息放回 pending，复用整套生成/护栏/确认流程，只是这次给足预算
       state.pending = state.pending || {};
@@ -738,7 +989,9 @@ function startHttp() {
 
       deepKeys.add(key);
       try {
-        const result = await runOneCycle('escalate', { type: target.chatId ? 'group' : 'dm', key });
+        const result = await runOneCycle('escalate', adhoc
+          ? { type: 'group-adhoc', chatId: target.chatId, key }
+          : { type: target.chatId ? 'group' : 'dm', key });
         return sendJson(res, 200, result.ok ? { ok: true, cycle: result.cycle } : { ok: false, error: result.error });
       } finally {
         deepKeys.delete(key);

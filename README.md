@@ -93,6 +93,7 @@ dws auth status         # 应返回 "authenticated": true
 | 行为设置 | 总开关、三档模式、合并窗口、断档补抓上限、每小时上限、回复字数上限、静默时段 |
 | 模拟回答 | 粘贴一条对方可能发来的消息，走真实生成通道跑一遍但**不发送**，看它会怎么答（可能耗时 1–3 分钟） |
 | 待确认草稿 | 每条可「发送」/「丢弃」 |
+| 主动发送 | 以你本人身份直接给同事/群发一条消息（不经过代答生成）：名单内选人或搜通讯录、写正文、二次确认后发送 |
 | 最近草稿 / 最近审计 | 新的在前，用于回看为什么回/为什么没回 |
 | 自检 | 一键六项：Node、状态目录、dws 可执行、个人身份登录、工作区、联系人绑定 |
 
@@ -101,7 +102,7 @@ dws auth status         # 应返回 "authenticated": true
 ![行为设置：回复格式、附件、配图](docs/settings-behavior.png)
 
 数据通道（契约见 [`docs/client-host-api.md`](docs/client-host-api.md)）：客户端不直连宿主服务，
-而是访问插件自己注册的五个同源 HTTP 端点：
+而是访问插件自己注册的一组同源 HTTP 端点：
 
 ```
 GET  /dsh-dingtalk-self/api/state
@@ -112,6 +113,7 @@ POST /dsh-dingtalk-self/api/diagnose
 POST /dsh-dingtalk-self/api/contacts/search   { query }
 POST /dsh-dingtalk-self/api/cycle              {}   // 立即检查一次
 POST /dsh-dingtalk-self/api/test-reply         { message }   // 模拟回答，不发送
+POST /dsh-dingtalk-self/api/send               { target, text }   // 主动发送（真实发出）
 ```
 
 **配置存放位置（当前 DSH 版本）**：本机 `settings` 服务没有 `register`，`describe()` 也不返回插件条目，
@@ -285,6 +287,32 @@ APP 端提交工单的接口，写入工单主表并推进状态。
 
 ---
 
+## 读对方发来的图片
+
+钉钉消息里的图片正文就是 `[图片消息](mediaId=…)` 这种占位；`mediaId` 能换下载地址，所以插件会：
+
+1. 从占位里取出 `mediaId`（连同 `openMessageId`、`openConversationId`），
+2. `dws chat message download-media` 落到插件数据目录 `media/`（按文件头改对扩展名，`read_image` 校验扩展名），
+3. 把**本机路径**写进 prompt，让回复模型用 `read_image` 打开——和你在 DSH 里发图给它是同一条链路。
+
+`mediaId` 只在下载器内部用，**不进 prompt、不进审计**；占位符也会被剥掉。
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `images.enabled` | `true` | 关掉就恢复旧行为：图片消息直接丢弃，不生成回复 |
+| `images.maxCount` | `2` | 单轮最多看几张；超出的标「超过上限」 |
+| `images.maxBytes` | `10485760` | 单张上限，超了删文件并标原因 |
+| `images.keepDays` | `1` | 本地留几天，每轮顺手清理（0 = 不清理） |
+
+前提与边界：
+
+- 回复模型必须声明图片输入（`agent.model`，如 `deepseek-v4.1-flash-0.4#codex`）。headless profile 里的模型声明要和 desktop 一致，否则 `read_image` 会报 `does not declare image input`，模型只能如实回「图没加载出来」。
+- 单聊、群里 @我 都能读；进的是同一个只读工作区，图只读当轮下载的路径。
+- 下载失败、拿不到 `mediaId`、格式不是图片：都只标原因，**不抛错、不拖垮整轮**，模型会按「看不到就说看不到」回一句人话。
+- 图片会发到公司网关（模型侧），本地只留 `keepDays` 天；含客票号/客户信息的截图如果需要完全不出本机，把 `images.enabled` 关掉。
+
+---
+
 ## 会话标题：一眼看出是跟谁的对话
 
 插件每次生成都会在绑定的工作区里留一个 DSH 会话。为了让侧栏里能分辨，会话标题被固定成：
@@ -314,6 +342,49 @@ APP 端提交工单的接口，写入工单主表并推进状态。
 - 标识在**护栏截断之后**追加，字数上限会先给标识留空间；
 - 草稿、待确认队列里存的也是带标识的正文，人工确认发出去同样带；
 - 审计里会同时记录这条回复是哪个模型产生的（`config.agent.provider/model`，留空则显示为空）。
+
+---
+
+## 主动发送：直接给同事/群发消息
+
+代答是「别人找你 → 你回」；主动发送是「你 → 找别人」。两个入口，都走同一条后端通道（runner 的 `POST /send`）：
+
+| 入口 | 用法 |
+|---|---|
+| 设置页「主动发送」 | 选名单内的联系人/群，或搜通讯录选人 → 写正文 → 二次确认 → 发送 |
+| agent 工具 `dingtalk_self_send` | 在 DSH 会话里说「帮我给张三发条消息…」，agent 用 `to` + `text` 调用；重名会返回候选，可改用 `openDingTalkId` |
+
+行为与边界（v0.13 起与代答共用同一套硬约束）：
+
+- **以你本人身份发出**，不转发、不换号；默认**不带**「AI 发送」角标（`proactive.aiTag`）。
+- **不经过生成、不进待确认队列**：正文就是输入的内容，点发送即发出，**不可撤回**。
+- **急停对两条通道都生效**：`dingtalk_self_pause` / 设置页急停一开，代答和主动发送一起停，不写审计也不发请求。
+- **单聊收件人必须在代答名单里**（`proactive.allowOutsideRoster` 默认关）：
+  名单外的姓名不会再去搜通讯录，名单外的 ID 直接拒绝；群里发消息按 `chatId` 放行，不受名单限制。
+- **出站护栏分三档**：`via=tool` → strict（代码块/绝对路径/内网地址被改写，清理后为空整条拦）；
+  `via=page|pulse` → mark（**一个字符都不改**，只在返回值和审计里回传命中项，让人自己决定）；
+  关掉 `proactive.guard` 则为 off。禁用词任何档位都整条拦下。
+- **频控 + 防重**：`proactive.maxPerHour`（默认 20，硬顶 200，只算成功发送）；
+  同一收件人 + 同一正文在 `proactive.dedupeSeconds`（默认 120，0 关闭）内只发一次；
+  调用方也可传 `idempotencyKey`（转给 `dws --idempotency-key` 并按它防重）。
+- 字数上限 `proactive.maxChars`（默认 2000，硬顶 8000，**超出直接拒绝，不截断**）。
+- 审计：成功 `action: "proactive"`（`via`、正文、`chars`、`guard:{level,hits}`）；
+  失败 `action: "error", stage: "proactive"`；被名单/护栏/防重拦下 `action: "blocked", stage: "proactive"`。
+  计数 `stats.proactive` / `stats.proactiveErrors` / `stats.proactiveBlocked`。
+- 开关分工：`paused` = 停一切（两条通道）；`enabled` = 代答总开关；`proactive.enabled` = 主动发送开关。
+- 暂不支持：群发多人、DING（电话/短信）、附件、定时发送。
+
+配置项（`lib/settings.js` DEFAULTS.proactive）：
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `enabled` | true | 主动发送总开关 |
+| `maxChars` | 2000 | 单条字数上限（20–8000） |
+| `aiTag` | false | 是否带 AI 角标 |
+| `guard` | true | 护栏是否生效（false = off 档） |
+| `allowOutsideRoster` | false | 允许给名单外的人发单聊 |
+| `maxPerHour` | 20 | 每小时最多发几条 |
+| `dedupeSeconds` | 120 | 同收件人同正文的防重窗口（0 = 关） |
 
 ---
 
@@ -350,6 +421,16 @@ APP 端提交工单的接口，写入工单主表并推进状态。
 
 > 注意：群消息全员可见，建议先用 `confirm` 跑一段时间再考虑 `auto`。
 
+### Pulse 聊天收件箱
+
+在独立 runner 的 `config.json` 设 `chatInboxEnabled: true` 后，现有订阅会另外把收到的私聊及任意群的 `@我` 写入本机收件箱（最多 400 条），不要求发送人或群在代答配置里。普通群消息不做后台采集。原有 AI 工作区绑定、拟稿范围和审批模式均不改变。
+
+Pulse 可以按当前登录账号搜索可达联系人或群、按需读取选中会话的最近消息，以及人工确认后发送纯文本。发送等待钉钉回执，不确定时不自动重发。此入口只接受本机 Pulse 的请求。
+
+v0.13 起这条入口与主动发送共用同一套门禁：急停同样生效、单聊同样要求在代答名单里（群放行）、同受
+`proactive.maxPerHour` 频控、正文按 **mark** 档过护栏（不改写，命中项写进审计）。请求本身仍用
+`requestId` 保证幂等。
+
 ## 三种模式
 
 | mode | `autoReply` | 行为 |
@@ -381,26 +462,59 @@ APP 端提交工单的接口，写入工单主表并推进状态。
 
 ---
 
+## 统一出站台账（v0.14）
+
+四条出站入口（代答确认 / 主动发送·agent / 主动发送·人 / Pulse 聊天收件箱）最后都走
+`lib/core/outbound.js` 的 `deliver()`：**成败都记账**，所以"AI 今天到底替我发了什么"只有一个地方要看。
+
+每条台账记：`ts` / `intent`（reply|proactive）/ `via`（auto|confirm|tool|page|pulse）/ `contact` /
+`kind` / `target`（chatId 或 openDingTalkId，供对账）/ `chars` / `preview`（前 80 字）/ `guard:{level,hits}` /
+`ok` / `messageId`（成功后从回包挖出来的，可回钉钉核对）/ `error`（失败原因）。保留最近 500 条。
+
+```bash
+# 看最近 24 小时发了什么（只读台账，不碰钉钉）
+node scripts/reconcile-outbound.mjs --list --hours 24
+
+# 与钉钉侧对账：找"旁路发送"和"台账里有但没落地"
+node scripts/reconcile-outbound.mjs --hours 24
+```
+
+对账原理：钉钉回包里 `messageAiSendFlag="DWS"` 表示这条是**经 DWS CLI 发出**的（插件或人手动调 CLI 都算），
+空值表示手机/网页发的。于是「DWS 标记 + 台账没有」= 旁路；「台账有 + 钉钉没有」= 没落地。
+对账窗口要选在台账启用之后，否则更早的 DWS 消息会被误判成旁路。
+
+查询接口（宿主 API，需重启 DSH 后可用）：
+
+```bash
+curl -s "http://127.0.0.1:<DSH端口>/dsh-dingtalk-self/api/outbound?limit=20"
+curl -s "http://127.0.0.1:39217/outbound?since=<ISO>&limit=20"   # runner 直连，立即可用
+```
+
+工具 `dingtalk_self_status` 也带 `recentOutbound`（最近 10 条），会话里问一句就能看到。
+
 ## 出站护栏（本方案最关键的安全措施）
 
-「仅可查看」只挡住 agent **改**文件，挡不住它把工作区里的**代码读出来发给你同事**。所以发送前一定过一道减法：
+「仅可查看」只挡住 agent **改**文件，挡不住它把工作区里的**代码读出来发给你同事**。所以发送前一定过一道减法。
+v0.13 起同一套检测有三种处置档位（`guardLevelFor(via)`）：**strict**（agent 写的内容，改写/拦截）、
+**mark**（人写的内容，只回报命中项、一个字符都不改）、**off**（`proactive.guard=false` 或 `guard.enabled=false`）。
 
-| 规则 | 效果 |
-|---|---|
-| 删代码围栏 | ```` ``` ```` 包起来的内容整段删掉（含未闭合的） |
-| 删行内代码 | `` `x` `` 删掉 |
-| 抹绝对路径 | `/Users/...`、`C:\...` → `[路径]` |
-| 抹内网地址 | `127.0.0.1`、`localhost`、`*.local` → `[链接]` |
-| 禁用词 | 命中即整条拦下不发，写审计 |
-| 长度上限 | 超出截断 |
+| 规则 | strict 档效果 | mark 档效果 |
+|---|---|---|
+| 删代码围栏 | ```` ``` ```` 包起来的内容整段删掉（含未闭合的） | 只标记 `code` |
+| 删行内代码 | `` `x` `` 删掉 | 只标记 `code` |
+| 抹绝对路径 | `/Users/...`、`C:\...` → `[路径]` | 只标记 `path` |
+| 抹内网地址 | `127.0.0.1`、`localhost`、`*.local` → `[链接]` | 只标记 `internal-url` |
+| 禁用词 | 命中即整条拦下不发，写审计 | 同样整条拦下 |
+| 长度上限 | 超出截断 | 不截断（主动发送另有 `maxChars` 硬拒） |
 
-清理后若为空（原文全是代码/路径），**不发送**，记审计。
+清理后若为空（原文全是代码/路径），**不发送**，记审计。命中项写进返回值与审计 `guard.hits`，
+Pulse 面板可据此在发送前提示「这条含代码/内网地址」。
 
 ---
 
 ## 已验证 / 未验证
 
-**已验证（本机，54 个自动化用例 + 真机浏览器）**
+**已验证（本机，235 个自动化用例 + 真机浏览器）**
 - 护栏：剥代码块、抹路径、抹内网地址、禁用词、全代码拦截、截断、可关闭
 - 策略：静默时段（含跨零点）、每小时上限、最小间隔、只认对方消息
 - 主流程：草稿 / 确认 / 自动三档、`autoReply` 双层保险、自发消息过滤、去重、连发合并、合并窗口、生成失败保留、发送失败不重试、SKIP、护栏拦截留审计、未启用/空名单/急停、非文本跳过

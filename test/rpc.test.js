@@ -71,6 +71,7 @@ function harness(overrides = {}) {
     bootedAt: '2026-01-01T00:00:00.000Z',
     listWorkspaces: () => overrides.workspaces || [{ id: 'ws1', title: 'ws1', path: '/tmp/ws1' }],
     handleConfirm: overrides.handleConfirm || (async () => ({ ok: true })),
+    handleSend: overrides.handleSend || (async (payload) => ({ ok: true, contact: payload?.target?.name || payload?.to || '张三', kind: payload?.target?.chatId ? 'group' : 'direct', chars: String(payload?.text || '').length })),
     getModelInfo: overrides.getModelInfo || (() => ({ provider: 'magpie', model: 'opendesign/deepseek-v4.1-flash', reasoningEffort: 'max', source: 'default' })),
     isReadOnly: overrides.isReadOnly || (() => true),
     getCredentialInfo: overrides.getCredentialInfo || (() => ({ file: '/tmp/fake/.credentials.yaml', keys: ['DEEPSEEK_API_KEY', 'MAGPIE_GATEWAY_KEY'] })),
@@ -391,4 +392,99 @@ test('POST test-reply 空消息由宿主拒绝', async () => {
   assert.equal(status, 200);
   assert.equal(json.ok, false);
   assert.match(json.error, /先填/);
+});
+
+test('POST send 校验正文与收件人', async () => {
+  const h = harness();
+  const empty = await h.call('POST', 'send', { target: { openDingTalkId: 'odt_1' }, text: '   ' });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.json.ok, false);
+  assert.match(empty.json.error, /消息内容/);
+
+  const noTarget = await h.call('POST', 'send', { text: 'hi' });
+  assert.equal(noTarget.json.ok, false);
+  assert.match(noTarget.json.error, /收件人/);
+
+  const noId = await h.call('POST', 'send', { target: { name: '张三' }, text: 'hi' });
+  assert.equal(noId.json.ok, false);
+  assert.match(noId.json.error, /openDingTalkId/);
+});
+
+test('POST send 转交 handleSend，via 固定 page', async () => {
+  const seen = [];
+  const h = harness({
+    handleSend: async (payload) => {
+      seen.push(payload);
+      return { ok: true, contact: '张三', kind: 'direct', chars: 2 };
+    }
+  });
+  const { status, json } = await h.call('POST', 'send', {
+    target: { kind: 'direct', name: '张三', openDingTalkId: 'odt_1' },
+    text: '  hi  ',
+    via: 'tool'
+  });
+  assert.equal(status, 200);
+  assert.equal(json.ok, true);
+  assert.equal(json.sent, true);
+  assert.equal(json.contact, '张三');
+  assert.equal(json.chars, 2);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].text, 'hi', '首尾空白要去掉');
+  assert.equal(seen[0].via, 'page', '客户端不能自称 tool 绕过护栏');
+});
+
+test('POST send 超字数 / 开关关闭都拒绝', async () => {
+  const tooLong = harness({ config: { proactive: { maxChars: 20 } } });
+  const long = await tooLong.call('POST', 'send', { target: { openDingTalkId: 'odt_1' }, text: 'x'.repeat(21) });
+  assert.equal(long.json.ok, false);
+  assert.match(long.json.error, /20 字上限/);
+
+  const disabled = harness({ config: { proactive: { enabled: false } } });
+  const off = await disabled.call('POST', 'send', { target: { openDingTalkId: 'odt_1' }, text: 'hi' });
+  assert.equal(off.json.ok, false);
+  assert.match(off.json.error, /已关闭/);
+});
+
+test('POST send 透传 runner 的失败原因', async () => {
+  const h = harness({ handleSend: async () => ({ ok: false, error: '独立 runner 未运行' }) });
+  const { json } = await h.call('POST', 'send', { to: '张三', text: 'hi' });
+  assert.equal(json.ok, false);
+  assert.match(json.error, /runner 未运行/);
+});
+
+test('主动发送的审计 detail 写成「主动发送：」而不是「回复：」', async () => {
+  const h = harness();
+  const state = h.store.load();
+  h.store.audit(state, { contact: '秦亚锋', action: 'proactive', reply: '你好', via: 'page' });
+  h.store.save(state);
+  const { json } = await h.call('GET', 'state');
+  assert.equal(json.audit[0].kind, 'proactive');
+  assert.match(json.audit[0].detail, /^主动发送：你好/);
+});
+
+test('GET outbound 返回统一台账（倒序、支持 since/limit、带统计）', async () => {
+  const h = harness();
+  const state = h.store.load();
+  state.outbound = [
+    { ts: '2026-12-08T00:00:00.000Z', intent: 'reply', via: 'confirm', contact: '张三', chars: 2, ok: true },
+    { ts: '2026-12-08T01:00:00.000Z', intent: 'proactive', via: 'tool', contact: '李四', chars: 5, ok: true, messageId: 'm1' },
+    { ts: '2026-12-08T02:00:00.000Z', intent: 'proactive', via: 'pulse', contact: '群「值班」', chars: 8, ok: false, error: 'dws 超时' }
+  ];
+  state.stats = { ...state.stats, outbound: 3, outboundErrors: 1, proactive: 2 };
+  h.store.save(state);
+
+  const all = await h.call('GET', 'outbound');
+  assert.equal(all.status, 200);
+  assert.equal(all.json.ok, true);
+  assert.equal(all.json.entries.length, 3);
+  assert.equal(all.json.entries[0].contact, '群「值班」', '新的在前');
+  assert.equal(all.json.stats.outbound, 3);
+  assert.equal(all.json.stats.outboundErrors, 1);
+
+  const since = await h.call('GET', 'outbound?since=2026-12-08T01:00:00.000Z');
+  assert.equal(since.json.entries.length, 2);
+
+  const limited = await h.call('GET', 'outbound?limit=1');
+  assert.equal(limited.json.entries.length, 1);
+  assert.equal(limited.json.entries[0].contact, '群「值班」');
 });

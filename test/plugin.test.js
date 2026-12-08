@@ -76,7 +76,7 @@ test('工具 render 必须返回内容块数组（v4 tool/result 要求）', () 
   const names = registered.filter((def) => def && typeof def.name === 'string' && def.name.startsWith('dingtalk_self_'));
   assert.deepEqual(
     names.map((def) => def.name).sort(),
-    ['dingtalk_self_config', 'dingtalk_self_confirm', 'dingtalk_self_pause', 'dingtalk_self_status']
+    ['dingtalk_self_config', 'dingtalk_self_confirm', 'dingtalk_self_pause', 'dingtalk_self_send', 'dingtalk_self_status']
   );
   for (const def of names) {
     const content = def.output.render({}, 'hello');
